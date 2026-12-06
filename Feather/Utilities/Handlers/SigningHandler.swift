@@ -65,6 +65,13 @@ final class SigningHandler: NSObject {
 	}
 
 	var onStage: (@Sendable (Stage) -> Void)?
+
+	/// The uuid of the Library row this handler writes in `addToDatabase`.
+	///
+	/// Signing can change the bundle identifier (replacement rules, a wildcard
+	/// profile's prefix, PPQ), so the row it produced is only reliably found by
+	/// this uuid — never by the identifier the job started with.
+	var signedUUID: String { _uuid }
 	
 	/// Main-actor bound, because `app` and `certificate` are `viewContext`
 	/// objects: this is where every value the detached pipeline needs is read out

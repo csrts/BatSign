@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import CoreData
 import PhotosUI
 import NimbleViews
 
@@ -344,8 +345,8 @@ extension SigningView {
 			app,
 			using: _temporaryOptions,
 			icon: appIcon,
-			certificate: _selectedCert()
-		) { error in
+			certificate: _selectedCert(),
+			onSigned: { error, signedUUID in
 			if let error {
 				let ok = UIAlertAction(title: .localized("Dismiss"), style: .cancel) { _ in
 					dismiss()
@@ -364,13 +365,42 @@ extension SigningView {
 					Storage.shared.deleteApp(for: app)
 				}
 				
-				if _temporaryOptions.post_installAppAfterSigned {
-					DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-						NotificationCenter.default.post(name: Notification.Name("Feather.installApp"), object: nil)
-					}
+				// The install sheet is presented by whoever presented this one,
+				// once this sheet is fully gone (its `onDismiss`), for exactly the
+				// row that was just signed.
+				if _temporaryOptions.post_installAppAfterSigned, let signedUUID {
+					SigningInstallRequest.request(signedUUID)
 				}
 				dismiss()
 			}
-		}
+			}
+		)
+	}
+}
+
+// MARK: - Install after signing
+/// "Install After Signing", handed from the signing sheet to the view that
+/// presented it. The presenter reads it in the sheet's `onDismiss`, which runs
+/// after the dismissal has finished — a sheet presented while another is still
+/// going away can be silently dropped by SwiftUI.
+@MainActor
+enum SigningInstallRequest {
+	private static var _pending: (uuid: String, at: Date)?
+
+	static func request(_ uuid: String) {
+		_pending = (uuid, Date())
+	}
+
+	/// The Signed row to install, once. Requests older than a few seconds are
+	/// stale (nobody consumed them) and are dropped rather than installing the
+	/// wrong app later.
+	static func take() -> Signed? {
+		guard let pending = _pending else { return nil }
+		_pending = nil
+		guard Date().timeIntervalSince(pending.at) < 10 else { return nil }
+		let request: NSFetchRequest<Signed> = Signed.fetchRequest()
+		request.predicate = NSPredicate(format: "uuid == %@", pending.uuid)
+		request.fetchLimit = 1
+		return (try? Storage.shared.context.fetch(request))?.first
 	}
 }

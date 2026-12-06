@@ -147,6 +147,9 @@ final class AutoSignManager: ObservableObject {
 	/// command-line hook this is tested through — cannot drift apart in what they
 	/// say.
 	func announceInstallLanded(name: String, identifier: String) {
+		// The app is on the device: the builds it replaces can go now, and not
+		// a moment before.
+		noteInstallFinished(identifier)
 		announce(
 			title: "Installed \(name)",
 			body: "The app is ready on your home screen.",
@@ -283,7 +286,11 @@ final class AutoSignManager: ObservableObject {
 	private var _lastJobOutcome = false
 
 	/// Keeps local install servers alive until the system fetches the payload.
-	private static var _liveInstallers: [ServerInstaller] = []
+	///
+	/// Keyed by the bundle identifier the server is installing, so the end of
+	/// one app's hand-off stops that app's server and never another, still
+	/// pending, install's.
+	private static var _liveInstallers: [String: ServerInstaller] = [:]
 
 	/// The archive working copies that go with the retained servers.
 	///
@@ -291,7 +298,20 @@ final class AutoSignManager: ObservableObject {
 	/// directory must outlive the request; it is thrown away when the server is
 	/// released — at the hand-off's end or the expiry — rather than left in tmp
 	/// for the next launch's sweep.
-	private static var _liveArchiveHandlers: [ObjectIdentifier: ArchiveHandler] = [:]
+	private static var _liveArchiveHandlers: [String: ArchiveHandler] = [:]
+
+	/// What a job will retire once its new build has actually landed: the older
+	/// signed builds of the same app and, when the user asked for it, the import
+	/// that was signed. Keyed by the signed bundle identifier.
+	///
+	/// Deleting at the moment the install was merely *requested* removed the
+	/// working older build before anything was confirmed installed.
+	private struct PendingRetirement {
+		var oldUUIDs: [String]
+		var sourceUUIDs: [String]
+	}
+
+	private var _pendingRetirements: [String: PendingRetirement] = [:]
 
 	private init() {
 		UIDevice.current.isBatteryMonitoringEnabled = true
@@ -310,8 +330,9 @@ final class AutoSignManager: ObservableObject {
 			forName: Notification.Name("BatSign.installHandOffEnded"),
 			object: nil,
 			queue: .main
-		) { [weak self] _ in
-			Task { @MainActor in self?._endInstallHandOff() }
+		) { [weak self] note in
+			let identifier = note.userInfo?["identifier"] as? String
+			Task { @MainActor in self?._endInstallHandOff(identifier: identifier) }
 		}
 
 		// The install confirmation is the system's to present, and it will not
@@ -641,8 +662,23 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 
-		let options = job.options ?? OptionsManager.shared.options
+		var options = job.options ?? OptionsManager.shared.options
 		let certificate = job.certificate ?? _certificate(for: app, options: options)
+
+		// PPQ protection, the way the signing sheet applies it — only for the
+		// automatic options (a clone or a caller with its own options chose the
+		// identity already), and not when an identifier rule will rename the app
+		// anyway (the rule wins in the sheet too).
+		if job.options == nil,
+		   options.ppqProtection,
+		   options.appIdentifier == nil,
+		   let certificate, certificate.ppQCheck,
+		   let base = app.identifier, !base.isEmpty,
+		   !base.hasSuffix(".\(options.ppqString)"),
+		   BundleIdentifierRules.replacement(for: base, rules: options.identifiers) == nil {
+			options.appIdentifier = "\(base).\(options.ppqString)"
+			Self.handOffLog.notice("sign: PPQ protection — signing \(base, privacy: .public) as \(options.appIdentifier ?? "", privacy: .public)")
+		}
 
 		if certificate == nil && options.signingOption == .default {
 			let reason = "No valid certificate available for automatic signing."
@@ -755,6 +791,7 @@ final class AutoSignManager: ObservableObject {
 		let cardMode = Self.installMode
 
 		var signingError: Error?
+		var signedUUID: String?
 		await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
 			FR.signPackageFile(
 				app,
@@ -771,11 +808,13 @@ final class AutoSignManager: ObservableObject {
 						appID: cardAppID,
 						mode: cardMode
 					)
+				},
+				onSigned: { error, uuid in
+					signingError = error
+					signedUUID = uuid
+					continuation.resume()
 				}
-			) { error in
-				signingError = error
-				continuation.resume()
-			}
+			)
 		}
 		if let signingError {
 			lastErrorMessage = signingError.localizedDescription
@@ -835,27 +874,24 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 
-		// The Library row SigningHandler writes carries the identifier the app
-		// was actually signed with, and signing can change it — a clone signs
-		// under `options.appIdentifier`, which is not the identifier the job was
-		// enqueued under. Looking the result up by the original identifier is
-		// how a clone used to resolve to nothing at all (imported: "Signing did
-		// not produce an app to install") or to the pre-existing original row
-		// (already signed: the original got installed again and the clone row
-		// sat in the Library, orphaned, forever).
-		let signedIdentifier = options.appIdentifier ?? identifier
-		var signedApps = _signedApps().filter { $0.identifier == signedIdentifier }
-		if let newestEntry = signedApps.max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }) {
-			// PPQ-protected apps change identifiers on every sign; catch
-			// those old versions by display name so they never pile up.
-			let sameName = _signedApps().filter {
-				$0.uuid != newestEntry.uuid && $0.name != nil && $0.name == newestEntry.name
-			}
-			for extra in sameName where !signedApps.contains(where: { $0.uuid == extra.uuid }) {
-				signedApps.append(extra)
-			}
+		// The row this signing produced, by the uuid SigningHandler wrote it
+		// under. The identifier cannot be used for this: signing may rewrite it
+		// (identifier rules, a wildcard profile's prefix, PPQ, a clone), and
+		// looking the result up by the identifier the job started with found
+		// nothing ("Signing did not produce an app to install") or an *older*
+		// build, which then got installed instead of the new one.
+		var found: Signed? = signedUUID.flatMap { _signedApp(uuid: $0) }
+		if found == nil {
+			// Fallback only: the newest row under the identifier we asked for.
+			let fallbackIdentifier = options.appIdentifier ?? identifier
+			Self.handOffLog.error(
+				"sign: no Signed row for uuid \(signedUUID ?? "nil", privacy: .public) — falling back to identifier \(fallbackIdentifier, privacy: .public)"
+			)
+			found = _signedApps()
+				.filter { $0.identifier == fallbackIdentifier }
+				.max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) })
 		}
-		guard let newest = signedApps.max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }) else {
+		guard let newest = found else {
 			lastErrorMessage = "Signing did not produce a new app entry."
 			LiveStatus.finish(
 				success: false,
@@ -866,13 +902,20 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 
+		// The bundle identifier the app was really signed with — the one iOS will
+		// install it under, and the one every later step addresses it by.
+		let signedIdentifier = (newest.identifier?.isEmpty == false ? newest.identifier : nil) ?? identifier
+		Self.handOffLog.notice(
+			"sign: \(newest.name ?? identifier, privacy: .public) signed as \(signedIdentifier, privacy: .public) (row \(newest.uuid ?? "?", privacy: .public), started as \(identifier, privacy: .public))"
+		)
+
 		// The install half addresses the app by the identity it was signed with,
 		// and signing can change it — a PPQ-protected package, a clone, an
 		// identity from the options. Teaching the card that name now is what lets
 		// the install progress and the landing keep driving the card the download
 		// began, instead of pushing into a name the card has never heard of and
 		// leaving it frozen on the signing phase for ever.
-		if let signedIdentifier = newest.identifier, !signedIdentifier.isEmpty {
+		if !signedIdentifier.isEmpty {
 			LiveStatus.addAlias(signedIdentifier, for: identifier)
 		}
 
@@ -883,19 +926,23 @@ final class AutoSignManager: ObservableObject {
 			ActivityLog.shared.log(.updated, app: newest.name ?? identifier, detail: newest.version)
 		}
 
-		let handedOff = await _attemptSilentInstall(newest, batch: job.batch)
+		// What this job replaces is decided now and retired only once the new
+		// build has landed (`noteInstallFinished`). Registered before the
+		// hand-off, because the pairing tunnel lands synchronously inside it.
+		_planRetirement(
+			for: signedIdentifier,
+			keeping: newest,
+			baseIdentifier: identifier,
+			source: app,
+			deleteSource: options.post_deleteAppAfterSigned,
+			sameAppOnly: job.options != nil
+		)
 
-		// The build this one replaces is retired *after* the hand-off, and off the
-		// main thread.
-		//
-		// It used to run between the signature and the install, on the main actor,
-		// and removing a large bundle is thousands of file system calls: the card
-		// sat on "Signing" for the whole of it — after the app was demonstrably
-		// signed — while the interface stopped answering taps. Nothing about the
-		// hand-off needs the old copy gone first, because the watcher's baseline is
-		// what the *device* has, not what the Library holds.
-		if _autoDeleteOldVersions {
-			await _retireBuilds(signedApps, keeping: newest, source: app)
+		let handedOff = await _attemptSilentInstall(newest, batch: job.batch)
+		if !handedOff, _pendingRetirements[signedIdentifier] != nil {
+			Self.handOffLog.notice(
+				"retire: \(signedIdentifier, privacy: .public) was not handed off — nothing is deleted until it lands"
+			)
 		}
 
 		// The one path that finished the job: the signed app was handed to the
@@ -915,6 +962,75 @@ final class AutoSignManager: ObservableObject {
 		return "\(base) · \(batch.position)"
 	}
 
+	/// Whether two bundle identifiers are the same app once the automatic
+	/// rewrites are taken off: the PPQ suffix, and (by comparing against both
+	/// the original and the signed identifier) a wildcard profile's prefix or an
+	/// identifier rule.
+	private func _sharesBase(_ candidate: String, with identifiers: [String]) -> Bool {
+		let ppq = OptionsManager.shared.options.ppqString
+		func strip(_ id: String) -> String {
+			guard !ppq.isEmpty, id.hasSuffix(".\(ppq)") else { return id }
+			return String(id.dropLast(ppq.count + 1))
+		}
+		let normalized = strip(candidate)
+		return identifiers.contains { candidate == $0 || normalized == strip($0) }
+	}
+
+	/// Decide what a finished signing replaces, without deleting anything yet.
+	///
+	/// * Older signed builds — only with "Replace Old Versions" on, and only the
+	///   same app: the same identifier, or the same base identifier before the
+	///   automatic PPQ/prefix/rule rewriting. A different app that merely shares
+	///   a display name is never touched.
+	/// * The import that was signed — only with "Delete After Signing" on, the
+	///   same switch the signing sheet honours.
+	private func _planRetirement(
+		for signedIdentifier: String,
+		keeping newest: Signed,
+		baseIdentifier: String,
+		source: any AppInfoPresentable,
+		deleteSource: Bool,
+		sameAppOnly: Bool
+	) {
+		let bases = sameAppOnly ? [signedIdentifier] : [signedIdentifier, baseIdentifier]
+		var oldUUIDs: [String] = []
+		if _autoDeleteOldVersions {
+			oldUUIDs = _signedApps().compactMap { row in
+				guard let uuid = row.uuid, uuid != newest.uuid,
+					  let rowIdentifier = row.identifier, !rowIdentifier.isEmpty else { return nil }
+				if sameAppOnly {
+					return rowIdentifier == signedIdentifier ? uuid : nil
+				}
+				return _sharesBase(rowIdentifier, with: bases) ? uuid : nil
+			}
+		}
+		var sourceUUIDs: [String] = []
+		if deleteSource, !source.isSigned, let uuid = source.uuid {
+			sourceUUIDs = [uuid]
+		}
+
+		var plan = _pendingRetirements[signedIdentifier] ?? PendingRetirement(oldUUIDs: [], sourceUUIDs: [])
+		plan.oldUUIDs = Array(Set(plan.oldUUIDs + oldUUIDs)).filter { $0 != newest.uuid }
+		plan.sourceUUIDs = Array(Set(plan.sourceUUIDs + sourceUUIDs))
+		guard !plan.oldUUIDs.isEmpty || !plan.sourceUUIDs.isEmpty else {
+			_pendingRetirements.removeValue(forKey: signedIdentifier)
+			return
+		}
+		_pendingRetirements[signedIdentifier] = plan
+		Self.handOffLog.notice(
+			"retire: \(signedIdentifier, privacy: .public) will retire \(plan.oldUUIDs.count, privacy: .public) older build(s) and \(plan.sourceUUIDs.count, privacy: .public) import(s) once it has landed"
+		)
+	}
+
+	/// The app has landed (or the system reported its install complete).
+	/// Retire what its job replaced.
+	func noteInstallFinished(_ identifier: String) {
+		guard let plan = _pendingRetirements.removeValue(forKey: identifier) else { return }
+		Task { @MainActor in
+			await _retireBuilds(plan, for: identifier)
+		}
+	}
+
 	/// Retires the builds a job replaced: the files off the main thread, the
 	/// records on it.
 	///
@@ -923,23 +1039,29 @@ final class AutoSignManager: ObservableObject {
 	/// actor, and the Core Data half has no business anywhere else. Splitting them
 	/// is what keeps a re-sign from blocking the app for the length of a disk
 	/// operation.
-	private func _retireBuilds(
-		_ apps: [Signed],
-		keeping newest: Signed,
-		source: any AppInfoPresentable
-	) async {
-		for old in apps where old.uuid != newest.uuid {
+	private func _retireBuilds(_ plan: PendingRetirement, for identifier: String) async {
+		let waiting = Set(BSPendingSign.shared.items.map(\.uuid))
+		var retired = 0
+		for uuid in plan.oldUUIDs where !isBusy(uuid) {
+			guard let old = _signedApp(uuid: uuid) else { continue }
 			await _discardFiles(of: old)
 			Storage.shared.deleteApp(for: old)
+			retired += 1
 		}
 
 		// The package that was signed, when it was an ordinary import rather than a
 		// re-sign of something already in the Library: the signed copy is the one
 		// to keep.
-		if !source.isSigned {
+		var imports = 0
+		for uuid in plan.sourceUUIDs where !isBusy(uuid) && !waiting.contains(uuid) {
+			guard let source = _resolveApp(uuid: uuid), !source.isSigned else { continue }
 			await _discardFiles(of: source)
 			Storage.shared.deleteApp(for: source)
+			imports += 1
 		}
+		Self.handOffLog.notice(
+			"retire: \(identifier, privacy: .public) landed — retired \(retired, privacy: .public) older build(s) and \(imports, privacy: .public) import(s)"
+		)
 	}
 
 	/// The on-disk half of a retirement, away from the main actor.
@@ -1105,8 +1227,8 @@ final class AutoSignManager: ObservableObject {
 		try await handler.move()
 		let packageUrl = try await handler.archive()
 		installer.packageUrl = packageUrl
-		Self._retainInstaller(installer)
-		Self._liveArchiveHandlers[ObjectIdentifier(installer)] = handler
+		let key = Self._installerKey(for: app)
+		Self._retainInstaller(installer, handler: handler, for: key)
 
 		guard let url = URL(string: installer.iTunesLink) else {
 			throw NSError(
@@ -1116,55 +1238,57 @@ final class AutoSignManager: ObservableObject {
 			)
 		}
 
-		// The hand-off is asked for from wherever the app happens to be, and it is
-		// asked for again until the system answers.
-		//
-		// The confirmation the user sees does not belong to this app — installd
-		// and SpringBoard present it, and installd is what fetches the package
-		// from the server above — so nothing about it needs BatSign on screen. The
-		// request is not gated on being in the foreground any more, and that gating
-		// was the bug: every install that finished signing while the user was in
-		// another app — which is every install worth having — was treated as
-		// impossible, and arrived as a notification telling them to come back and
-		// tap instead of as a dialog over whatever they were looking at.
-		//
-		// A dialog asked for from the background can be declined — the system
-		// simply will not open the link — and the app is never told whether a
-		// dialog was shown. What it *is* told is whether the request was taken,
-		// and that is what the retry is keyed on: the watcher asks again while
-		// nothing at all has come back from the system, and every ask records its
-		// own result, so a request the system accepted is never repeated. Asking a
-		// second time about a request that was already taken is a second
-		// confirmation for the user and a duplicate request for installd, which is
-		// the error that arrived after the popup arrived twice.
+		// The confirmation belongs to installd and SpringBoard, but iOS only
+		// presents it for a request made by the frontmost, active app. The app is
+		// never told whether a dialog appeared — only whether the request was
+		// taken — so a request is counted as taken only when it was made while
+		// BatSign was `.active`, and a taken request is never repeated (a second
+		// one is a second prompt and a duplicate request for installd).
 		let isForeground = UIApplication.shared.applicationState == .active
+		let name = app.name ?? "App"
 
-		// Whether the system *took* the request is recorded, and it is worth
-		// recording: it is the only thing that separates "the dialog is on its
-		// way" from "nothing out there will ever open this link" — the app is
-		// not told whether a dialog appeared, but it is told this. When a device
-		// test shows no popup, this line says which of the two it was.
-		let accepted = await UIApplication.shared.open(url)
+		// Asked for only while the app is `.active`. iOS refuses (or silently
+		// swallows) an install request from an app that is not frontmost, and an
+		// `open` that returned true while the app was inactive still showed no
+		// prompt — and then blocked every later re-ask. A job that finishes while
+		// the user is elsewhere stores the request, posts the "tap to finish"
+		// notification, and is asked for the moment the user is back
+		// (`offerPendingHandOffIfNeeded`, from `handleForeground`).
+		var accepted = false
+		if isForeground {
+			let opened = await UIApplication.shared.open(url)
+			accepted = opened && isForeground
+			Self.handOffLog.notice(
+				"install: hand-off asked for \(name, privacy: .public) (foreground), taken by the system: \(accepted, privacy: .public)"
+			)
+		} else {
+			Self.handOffLog.notice(
+				"install: hand-off for \(name, privacy: .public) held (background) — not asked; it will be asked for when BatSign is back in the foreground"
+			)
+			AutoUpdateManager.shared.notify(
+				title: "\(name) is ready",
+				body: "Tap to finish installing it.",
+				identifier: "signos.install.\(app.uuid ?? UUID().uuidString)",
+				category: "SIGNOS_INSTALL"
+			)
+		}
 
-		_pendingHandOff = PendingHandOff(url: url, app: app, accepted: accepted)
-
-		Self.handOffLog.notice(
-			"install: hand-off asked for \(app.name ?? "App", privacy: .public) (\(isForeground ? "foreground" : "background", privacy: .public)), taken by the system: \(accepted, privacy: .public)"
-		)
+		_pendingHandOff = PendingHandOff(url: url, app: app, identifier: key, accepted: accepted)
+		// The user may have come back while the package was being built, after
+		// `handleForeground` had already run: ask now rather than on the next
+		// return.
+		if !isForeground, UIApplication.shared.applicationState == .active {
+			offerPendingHandOffIfNeeded()
+		}
 
 		ActivityLog.shared.log(
 			.installed,
-			app: app.name ?? "App",
-			detail: isForeground ? "install prompt asked for" : "install prompt asked for in the background"
+			app: name,
+			detail: isForeground ? "install prompt asked for" : "install prompt waiting for you to come back"
 		)
 
-		// Nothing is posted from here. The notification is the last resort, and the
-		// watcher is the only thing that can tell when the last resort has been
-		// reached: it is what watches for the system's answer, and it is what asks
-		// for another offer while there is no answer to watch.
-		//
-		// The result of the open is deliberately not trusted either way — it
-		// reports whether the request was taken, not whether a dialog was shown.
+		// From here the watcher follows the install, re-asks on its timer while
+		// the app is active, and the foreground re-ask covers the rest.
 
 		// The card stays up rather than being retired here. The job is not over —
 		// it is being offered to installd — and a card that ends while the install
@@ -1192,10 +1316,70 @@ final class AutoSignManager: ObservableObject {
 	private struct PendingHandOff {
 		let url: URL
 		let app: Signed
+		/// The bundle the hand-off installs — the key of its live server. Kept
+		/// as a value because `app` is a managed object that may be deleted.
+		let identifier: String
+		/// True only when the system took the request while BatSign was `.active`.
 		var accepted: Bool
 	}
 
 	private var _pendingHandOff: PendingHandOff?
+
+	/// The delayed foreground re-ask, so two activations in quick succession
+	/// ask once.
+	private var _foregroundOfferTask: Task<Void, Never>?
+
+	/// The user is back. A hand-off that was held or refused while BatSign was
+	/// not frontmost is asked for now — after a short delay, so the window is
+	/// key and SpringBoard sees an active app.
+	func offerPendingHandOffIfNeeded() {
+		guard let pending = _pendingHandOff, !pending.accepted else { return }
+		_foregroundOfferTask?.cancel()
+		_foregroundOfferTask = Task { @MainActor [weak self] in
+			try? await Task.sleep(nanoseconds: 500_000_000)
+			guard !Task.isCancelled, let self else { return }
+			await self._reofferOnForeground(url: pending.url)
+		}
+	}
+
+	private func _reofferOnForeground(url: URL) async {
+		_foregroundOfferTask = nil
+		// Re-read: the notification tap or a timer may have handled it meanwhile.
+		guard let pending = _pendingHandOff, pending.url == url, !pending.accepted else { return }
+		let name = pending.app.name ?? "App"
+		guard UIApplication.shared.applicationState == .active else {
+			Self.handOffLog.notice("install: re-ask for \(name, privacy: .public) postponed — BatSign is not active yet")
+			return
+		}
+		guard BSInstallWatcher.shared.isWatching(pending.identifier) else {
+			Self.handOffLog.notice("install: re-ask for \(name, privacy: .public) dropped — its install is no longer being followed")
+			_pendingHandOff = nil
+			return
+		}
+		guard !BSInstallWatcher.shared.hasSeenSystemProgress else {
+			Self.handOffLog.notice("install: re-ask for \(name, privacy: .public) skipped — the system is already installing it")
+			return
+		}
+		guard Self._liveInstallers[pending.identifier] != nil else {
+			Self.handOffLog.error("install: re-ask for \(name, privacy: .public) dropped — its install server is gone")
+			_pendingHandOff = nil
+			return
+		}
+
+		let opened = await UIApplication.shared.open(pending.url)
+		let accepted = opened && UIApplication.shared.applicationState == .active
+		if _pendingHandOff?.url == pending.url {
+			_pendingHandOff?.accepted = accepted
+		}
+		Self.handOffLog.notice(
+			"install: hand-off re-asked on return (foreground) for \(name, privacy: .public), taken by the system: \(accepted, privacy: .public)"
+		)
+		if accepted {
+			// The "tap to finish" notification has done its job.
+			AutoUpdateManager.shared.removeInstallNotifications(for: pending.identifier)
+			ActivityLog.shared.log(.installed, app: name, detail: "install prompt asked for on return")
+		}
+	}
 
 	/// The user is back in the app.
 	///
@@ -1281,6 +1465,9 @@ final class AutoSignManager: ObservableObject {
 		// A card that was frozen while the app was suspended is corrected here,
 		// before the user has a chance to read it as stalled.
 		refreshLiveCardForTransfers()
+		// And the install prompt that could not be asked for while the user was
+		// elsewhere is asked for now.
+		offerPendingHandOffIfNeeded()
 	}
 
 	/// Remove imported records that a signed copy has made redundant.
@@ -1306,14 +1493,28 @@ final class AutoSignManager: ObservableObject {
 	/// Run at launch and on every return to the foreground, which is also what
 	/// clears the ones an earlier build left behind.
 	func retireRedundantImports() {
+		// Imports are only ever removed automatically when the user asked for
+		// it ("Delete After Signing"); with the switch off they are kept.
+		guard OptionsManager.shared.options.post_deleteAppAfterSigned else { return }
+
 		let imported = (try? Storage.shared.context.fetch(Imported.fetchRequest())) ?? []
 		guard !imported.isEmpty else { return }
 
 		let signed = _signedApps()
 		guard !signed.isEmpty else { return }
 
+		// Never an import that is queued, being signed, waiting in the tray, or
+		// the source of an install that has not landed yet: deleting it pulled
+		// the package out from under a job that was still running.
+		let waiting = Set(BSPendingSign.shared.items.map(\.uuid))
+		let awaitingLanding = Set(_pendingRetirements.values.flatMap(\.sourceUUIDs))
+
 		var retired = 0
 		for app in imported {
+			guard let uuid = app.uuid,
+				  !isBusy(uuid),
+				  !waiting.contains(uuid),
+				  !awaitingLanding.contains(uuid) else { continue }
 			guard let identifier = app.identifier, !identifier.isEmpty else { continue }
 			let version = app.version ?? ""
 			let superseded = signed.contains { signedApp in
@@ -1364,8 +1565,9 @@ final class AutoSignManager: ObservableObject {
 	/// system refused is worth repeating, a request it accepted is not.
 	private func _offerHandOffAgain() async {
 		guard let pending = _pendingHandOff else { return }
-		guard BSInstallWatcher.shared.isFollowing else {
-			_pendingHandOff = nil
+		guard BSInstallWatcher.shared.isWatching(pending.identifier) else {
+			// Another app's watch (or none): this timer is not about this hand-off.
+			if !BSInstallWatcher.shared.isFollowing { _pendingHandOff = nil }
 			return
 		}
 		// Already taken by the system — the dialog is with the user, and a second
@@ -1381,7 +1583,23 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 
-		let accepted = await UIApplication.shared.open(pending.url)
+		// Not from the background: the request would be refused, or taken with
+		// no prompt shown — which then blocks the re-ask that does work. The
+		// foreground re-ask (`offerPendingHandOffIfNeeded`) covers it.
+		guard UIApplication.shared.applicationState == .active else {
+			Self.handOffLog.notice(
+				"install: timed offer for \(pending.app.name ?? "App", privacy: .public) held (background) — it is asked for on return"
+			)
+			return
+		}
+		guard Self._liveInstallers[pending.identifier] != nil else {
+			Self.handOffLog.error("install: timed offer dropped — the install server is gone")
+			_pendingHandOff = nil
+			return
+		}
+
+		let opened = await UIApplication.shared.open(pending.url)
+		let accepted = opened && UIApplication.shared.applicationState == .active
 
 		// The answer belongs to the hand-off that was asked about, and only if that
 		// is still the one being held: the system can take a moment, and the job can
@@ -1411,8 +1629,8 @@ final class AutoSignManager: ObservableObject {
 	/// finishes it happens immediately when it comes.
 	private func _offerHandOffFellBack() {
 		guard let pending = _pendingHandOff else { return }
-		guard BSInstallWatcher.shared.isFollowing else {
-			_pendingHandOff = nil
+		guard BSInstallWatcher.shared.isWatching(pending.identifier) else {
+			if !BSInstallWatcher.shared.isFollowing { _pendingHandOff = nil }
 			return
 		}
 		// Already accepted once — a notification would be news of an install
@@ -1478,29 +1696,57 @@ final class AutoSignManager: ObservableObject {
 	/// between installd and the package, and the silent audio session under them
 	/// is the only thing standing between this process and suspension; releasing
 	/// either early is what made an install stop the moment the user looked away.
-	private func _endInstallHandOff() {
-		Self._installerExpiry?.cancel()
-		Self._installerExpiry = nil
-		_pendingHandOff = nil
-		Self._liveInstallers.removeAll()
-		// The servers are down; the working copies they streamed from can go
-		// with them.
-		for handler in Self._liveArchiveHandlers.values { handler.clean() }
-		Self._liveArchiveHandlers.removeAll()
-		BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.installer)
+	private func _endInstallHandOff(identifier: String?) {
+		guard let identifier, !identifier.isEmpty else {
+			// A release that names no app cannot be about any live server; stopping
+			// all of them here is what killed still-pending installs.
+			Self.handOffLog.notice("install: hand-off end with no app named — no server stopped")
+			return
+		}
+		if _pendingHandOff?.identifier == identifier {
+			_pendingHandOff = nil
+		}
+		Self._releaseInstaller(for: identifier, reason: "hand-off ended")
 
 		// The app landed, or the hand-off was given up on. Either way the job
 		// this journal entry belongs to has reached its end, and leaving it
 		// behind would have the next launch pick up work that is already done.
-		if DownloadManager.shared.downloads.isEmpty {
+		if DownloadManager.shared.downloads.isEmpty, Self._liveInstallers.isEmpty {
 			BSJobJournal.shared.clear(reason: "install hand-off ended")
 		}
 	}
 
-	private static var _installerExpiry: Task<Void, Never>?
+	private static var _installerExpiry: [String: Task<Void, Never>] = [:]
 
-	private static func _retainInstaller(_ installer: ServerInstaller) {
-		_liveInstallers.append(installer)
+	/// The key a live server is kept under: the bundle it installs.
+	private static func _installerKey(for app: Signed) -> String {
+		if let identifier = app.identifier, !identifier.isEmpty { return identifier }
+		return app.uuid ?? UUID().uuidString
+	}
+
+	/// Stop one app's server and throw away the working copy it streamed from.
+	private static func _releaseInstaller(for key: String, reason: String) {
+		_installerExpiry.removeValue(forKey: key)?.cancel()
+		let hadServer = _liveInstallers.removeValue(forKey: key) != nil
+		// The server is down; the working copy it streamed from can go with it.
+		_liveArchiveHandlers.removeValue(forKey: key)?.clean()
+		if hadServer {
+			handOffLog.notice("install: server for \(key, privacy: .public) stopped — \(reason, privacy: .public)")
+		}
+		if _liveInstallers.isEmpty {
+			BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.installer)
+		}
+	}
+
+	private static func _retainInstaller(_ installer: ServerInstaller, handler: ArchiveHandler, for key: String) {
+		// A new build of the same app replaces the previous one's server; other
+		// apps' servers are left alone.
+		if let previous = _liveInstallers[key], previous !== installer {
+			handOffLog.notice("install: server for \(key, privacy: .public) replaced by a newer build")
+			_liveArchiveHandlers.removeValue(forKey: key)?.clean()
+		}
+		_liveInstallers[key] = installer
+		_liveArchiveHandlers[key] = handler
 
 		// The hand-off is not over when this function returns: installd fetches
 		// the manifest and then the package, possibly while the user is already
@@ -1516,18 +1762,15 @@ final class AutoSignManager: ObservableObject {
 		// for a hand-off that never gets an answer at all.
 		BSJobKeepAlive.shared.begin(BSJobKeepAlive.Reason.installer)
 
-		Self._installerExpiry?.cancel()
-		Self._installerExpiry = Task { @MainActor in
+		_installerExpiry[key]?.cancel()
+		_installerExpiry[key] = Task { @MainActor in
 			// Matches the watcher's follow deadline: the server stands until the
 			// watcher has given up, and no longer. Retiring them together is what
 			// keeps "the package is still reachable" and "the card is still up"
 			// the same statement.
 			try? await Task.sleep(nanoseconds: 660_000_000_000)
-			guard !Task.isCancelled else { return }
-			_liveInstallers.removeAll { $0 === installer }
-			// Its stream is over too; the working copy it served goes with it.
-			_liveArchiveHandlers.removeValue(forKey: ObjectIdentifier(installer))?.clean()
-			BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.installer)
+			guard !Task.isCancelled, _liveInstallers[key] === installer else { return }
+			_releaseInstaller(for: key, reason: "expired")
 		}
 	}
 
@@ -1541,14 +1784,29 @@ final class AutoSignManager: ObservableObject {
 		// would re-archive a package that is already sitting on disk, and the user
 		// would watch a spinner for a minute to reach a dialog that was ready
 		// before they tapped.
-		if let pending = _pendingHandOff {
-			_pendingHandOff = nil
-			guard await UIApplication.shared.open(pending.url) else { return }
-			ActivityLog.shared.log(.installed, app: pending.app.name ?? "App", detail: "install prompt shown")
-			if let identifier = pending.app.identifier {
+		if let pending = _pendingHandOff, Self._liveInstallers[pending.identifier] != nil {
+			let name = pending.app.name ?? "App"
+			// The foreground re-ask may have beaten the tap to it: one prompt.
+			guard !pending.accepted else {
+				Self.handOffLog.notice("install: notification tap for \(name, privacy: .public) — already asked on this return")
+				return
+			}
+			_foregroundOfferTask?.cancel()
+			_foregroundOfferTask = nil
+			let opened = await UIApplication.shared.open(pending.url)
+			let accepted = opened && UIApplication.shared.applicationState == .active
+			if _pendingHandOff?.url == pending.url {
+				_pendingHandOff?.accepted = accepted
+			}
+			Self.handOffLog.notice(
+				"install: hand-off asked from the notification for \(name, privacy: .public), taken by the system: \(accepted, privacy: .public)"
+			)
+			guard opened else { return }
+			ActivityLog.shared.log(.installed, app: name, detail: "install prompt shown")
+			if !BSInstallWatcher.shared.isWatching(pending.identifier) {
 				BSInstallWatcher.shared.follow(
-					identifier,
-					name: pending.app.name ?? "App",
+					pending.identifier,
+					name: name,
 					expecting: _builtIdentity(of: pending.app)
 				)
 			}
@@ -1638,6 +1896,13 @@ final class AutoSignManager: ObservableObject {
 		}
 
 		return nil
+	}
+
+	private func _signedApp(uuid: String) -> Signed? {
+		let request: NSFetchRequest<Signed> = Signed.fetchRequest()
+		request.predicate = NSPredicate(format: "uuid == %@", uuid)
+		request.fetchLimit = 1
+		return (try? Storage.shared.context.fetch(request))?.first
 	}
 
 	private func _signedApps() -> [Signed] {

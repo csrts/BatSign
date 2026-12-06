@@ -101,6 +101,7 @@ struct WSOneViewGetButton: View {
 	@State private var _speedText = ""
 	@State private var _presentingInstall = false
 	@State private var _presentingSign = false
+	@State private var _signedInstallApp: AnyApp?
 	@State private var _cancellable: AnyCancellable?
 	private var _speedometer = WSSpeedometer()
 
@@ -221,10 +222,15 @@ struct WSOneViewGetButton: View {
 				InstallPreviewView(app: installed)
 			}
 		}
-		.fullScreenCover(isPresented: $_presentingSign) {
+		.fullScreenCover(isPresented: $_presentingSign, onDismiss: {
+			_signedInstallApp = SigningInstallRequest.take().map { AnyApp(base: $0) }
+		}) {
 			if let imported = _newestImported() {
 				SigningView(app: imported)
 			}
+		}
+		.sheet(item: $_signedInstallApp) { app in
+			InstallPreviewView(app: app.base)
 		}
 		.onAppear {
 			_startedAt = Date()
@@ -296,6 +302,7 @@ struct OneViewInstallView: View {
 	@State private var _startedAt = Date()
 	@State private var _presentingInstall = false
 	@State private var _signingApp: Imported?
+	@State private var _signedInstallApp: AnyApp?
 	@State private var _tappedGet = false
 
 	private var tracker: OneViewTracker {
@@ -395,8 +402,13 @@ struct OneViewInstallView: View {
 					InstallPreviewView(app: installed)
 				}
 			}
-			.fullScreenCover(item: $_signingApp) { imported in
+			.fullScreenCover(item: $_signingApp, onDismiss: {
+				_signedInstallApp = SigningInstallRequest.take().map { AnyApp(base: $0) }
+			}) { imported in
 				SigningView(app: imported)
+			}
+			.sheet(item: $_signedInstallApp) { app in
+				InstallPreviewView(app: app.base)
 			}
 			.onAppear { _startedAt = Date() }
 			.onChange(of: _phase) { newPhase in

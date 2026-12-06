@@ -1254,26 +1254,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				DispatchQueue.main.async {
 					DownloadManager.shared._noteDelivered(dl)
 				}
-				// An update is re-signed and re-installed the same way a first
-			// install is, and it is named as the phase that exists for it: the
-			// user tapped "Update" on an app they already have, and the card
-			// says which of the two jobs this is. The transfer's own id is what
-			// says so — the id the updater starts its downloads under, and the
-			// one a manual update shares with it now.
-			let isUpdate = dl.id.hasPrefix(BatSignAuto.downloadPrefix)
-				|| dl.id.hasPrefix(BatSignAuto.manualUpdatePrefix)
-			LiveStatus.update(
-				phase: isUpdate ? .updating : .signing,
-				appName: dl.cardName,
-				progress: 0,
-				detail: isUpdate ? "Updating" : "Signing and installing",
-				// Signing has no fraction of its own, and a zero handed over
-				// without saying so is a zero the island may print.
-				progressKnown: false,
-				force: true,
-				appID: dl.liveID,
-				mode: CompressionMode.stored.label
-			)
+				// No card push here. By the time this runs the import has already
+				// handed the app to the signing queue (or to the tray, or been
+				// refused), and each of those paths sets its own card — a forced
+				// "Signing and installing" from here overwrote it.
 			}
 
 			DispatchQueue.main.async {

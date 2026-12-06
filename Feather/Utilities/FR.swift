@@ -62,9 +62,33 @@ import IDeviceSwift
 		onStage: (@Sendable (SigningHandler.Stage) -> Void)? = nil,
 		completion: @escaping (Error?) -> Void
 	) {
+		signPackageFile(
+			app,
+			using: options,
+			icon: icon,
+			certificate: certificate,
+			onStage: onStage,
+			onSigned: { error, _ in completion(error) }
+		)
+	}
+
+	/// Same as above, and also hands back the uuid of the Signed row the
+	/// pipeline wrote (nil on failure). Callers that need *the* app they just
+	/// signed must use this uuid: the bundle identifier can be rewritten while
+	/// signing, so looking the result up by identifier finds the wrong row.
+	@MainActor
+	static func signPackageFile(
+		_ app: AppInfoPresentable,
+		using options: Options,
+		icon: UIImage?,
+		certificate: CertificatePair?,
+		onStage: (@Sendable (SigningHandler.Stage) -> Void)? = nil,
+		onSigned: @escaping (Error?, String?) -> Void
+	) {
 		let handler = SigningHandler(app: app, certificate: certificate, options: options)
 		handler.appIcon = icon
 		handler.onStage = onStage
+		let signedUUID = handler.signedUUID
 		
 		Task.detached(priority: .userInitiated) {
 			do {
@@ -72,12 +96,12 @@ import IDeviceSwift
 				try await handler.modify()
 				try? await handler.clean()
 				await MainActor.run {
-					completion(nil)
+					onSigned(nil, signedUUID)
 				}
 			} catch {
 				try? await handler.clean()
 				await MainActor.run {
-					completion(error)
+					onSigned(error, nil)
 				}
 			}
 		}

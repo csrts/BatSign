@@ -4108,6 +4108,22 @@
         }
       }
     },
+    "Delete After Signing removes the imported app once it is signed — for apps signed automatically, once the signed app has been installed. Install After Signing applies when you sign from this screen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete After Signing removes the imported app once it is signed — for apps signed automatically, once the signed app has been installed. Install After Signing applies when you sign from this screen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“签名后删除”会在签名完成后删除导入的应用；自动签名的应用会在安装完成后再删除。“签名后安装”仅在从此页面签名时生效。"
+          }
+        }
+      }
+    },
     "Description" : {
       "extractionState" : "manual",
       "localizations" : {

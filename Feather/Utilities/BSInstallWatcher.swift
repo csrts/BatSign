@@ -507,6 +507,11 @@ final class BSInstallWatcher {
 	/// describes is over.
 	var isFollowing: Bool { current != nil }
 
+	/// Whether the watch in hand is for this bundle — a second job's `arm` can
+	/// replace the first one's watch, and a hand-off decision about one app must
+	/// not be made on the strength of another app's watch.
+	func isWatching(_ identifier: String) -> Bool { current?.identifier == identifier }
+
 	/// Whether the system has said anything at all about this install.
 	///
 	/// The difference between "the confirmation was shown and the install is
@@ -658,8 +663,9 @@ final class BSInstallWatcher {
 		} else if let watch = current {
 			BSInstallLedger.clear(watch.identifier)
 		}
+		let ended = identifier ?? current?.identifier
 		current = nil
-		release()
+		release(ended)
 	}
 
 	/// The app was deleted from the Library. That is the end of its job, no
@@ -674,7 +680,8 @@ final class BSInstallWatcher {
 	/// so the three deletion sites cannot drift apart in what they forget.
 	func retireFromLibrary(_ identifier: String) {
 		Self.log.notice("install: \(identifier, privacy: .public) was deleted from the Library — the job is over")
-		if current?.identifier == identifier {
+		let wasWatched = current?.identifier == identifier
+		if wasWatched {
 			task?.cancel()
 			task = nil
 			settleTask?.cancel()
@@ -688,7 +695,12 @@ final class BSInstallWatcher {
 		BSInstallLedger.forgetReported(identifier)
 		AutoUpdateManager.shared.removeInstallNotifications(for: identifier)
 		LiveStatus.end(appID: identifier)
-		release()
+		// Only the watch this removal actually ended is released. Deleting some
+		// other app used to post a blanket release, and the manager stopped every
+		// install server with it — including the one a still-pending install of a
+		// different app was being served from.
+		guard wasWatched else { return }
+		release(identifier)
 	}
 
 	#if DEBUG
@@ -752,7 +764,10 @@ final class BSInstallWatcher {
 			self.task = nil
 			self.settleTask = nil
 			self.current = nil
-			self.release()
+			// The system's own progress said the install completed: the builds it
+			// replaces may go now.
+			AutoSignManager.shared.noteInstallFinished(identifier)
+			self.release(identifier)
 		}
 	}
 
@@ -833,7 +848,7 @@ final class BSInstallWatcher {
 			BSInstallLedger.hold(watch.identifier)
 			self.current = nil
 			self.task = nil
-			self.release()
+			self.release(watch.identifier)
 		}
 	}
 
@@ -852,10 +867,21 @@ final class BSInstallWatcher {
 	/// the ones that can still be explained have been.
 	func resume(completion: ((Set<String>) -> Void)? = nil) {
 		let now = Date()
-		let held = current?.identifier
 		// A watch alive in this process is strictly better informed than a
 		// record: it has been polling, and it is the one that will land the job.
-		let records = BSInstallLedger.records.filter { $0.identifier != held }
+		// While one is armed or being followed, the books are left alone
+		// entirely: settling another record could take `current` over (stopping
+		// the live job's polling and re-asks) or release a server that a
+		// still-pending install is being served from.
+		let records: [BSInstallLedger.Record]
+		if let held = current?.identifier {
+			Self.log.notice(
+				"install: reconcile skips the books — \(held, privacy: .public) is live"
+			)
+			records = []
+		} else {
+			records = BSInstallLedger.records
+		}
 
 		// One pass at a time. Launch and a return to the foreground both reconcile,
 		// and a second pass that reads the books while the first is still deciding
@@ -991,12 +1017,18 @@ final class BSInstallWatcher {
 					)
 					BSInstallLedger.clear(record.identifier)
 					LiveStatus.end(appID: record.identifier)
-					release()
+					release(record.identifier)
 					return nil
 				}
 				Self.log.notice(
 					"install: picked \(record.identifier, privacy: .public) back up from the books — the system is installing it (\(String(format: "%.2f", fraction ?? 0), privacy: .public))"
 				)
+				guard current == nil else {
+					Self.log.notice(
+						"install: \(record.identifier, privacy: .public) left on the books — a live job is being followed"
+					)
+					return nil
+				}
 				var revived = record
 				revived.stage = .handedOff
 				BSInstallLedger.put(revived)
@@ -1047,10 +1079,18 @@ final class BSInstallWatcher {
 				Self.log.notice("install: \(record.identifier, privacy: .public) is past its deadline — the card goes")
 				BSInstallLedger.clear(record.identifier)
 				LiveStatus.end(appID: record.identifier)
-				release()
+				release(record.identifier)
 				return nil
 			}
 
+			// Never take `current` from a live job: its polling, its re-asks and
+			// its server all hang off that watch.
+			guard current == nil else {
+				Self.log.notice(
+					"install: \(record.identifier, privacy: .public) left on the books — a live job is being followed"
+				)
+				return nil
+			}
 			// The system is working on it right now, so this process takes the
 			// job over and follows it to the end.
 			Self.log.notice(
@@ -1093,13 +1133,19 @@ final class BSInstallWatcher {
 				// answer that decides, not this process's patience.
 				BSInstallLedger.hold(record.identifier, at: now)
 				LiveStatus.end(appID: record.identifier)
-				release()
+				release(record.identifier)
 				return nil
 			}
 
 			// Still inside the fetch window. Keep following, so an install that
 			// does begin is followed to its end by this process rather than
-			// abandoned twice.
+			// abandoned twice — unless a live job already owns the watch.
+			guard current == nil else {
+				Self.log.notice(
+					"install: \(record.identifier, privacy: .public) left on the books — a live job is being followed"
+				)
+				return nil
+			}
 			Self.log.notice(
 				"install: still waiting on \(record.identifier, privacy: .public) — \(Int(quiet), privacy: .public)s since the hand-off"
 			)
@@ -1386,17 +1432,22 @@ final class BSInstallWatcher {
 	/// through these calls, the next one must not read a finished install off the
 	/// books and announce it a second time.
 	private func land(_ watch: Watch, reason: String) {
-		task?.cancel()
-		task = nil
-		// The landing won the race with the settle timer; the timer's work —
-		// ending the card and holding the record — is exactly what a landing
-		// must not run after.
-		settleTask?.cancel()
-		settleTask = nil
+		// Only the watch that landed is torn down. A `recheck` started for one
+		// app can answer after a second job armed its own watch, and that one
+		// must keep its polling.
+		if current == nil || current?.identifier == watch.identifier {
+			task?.cancel()
+			task = nil
+			// The landing won the race with the settle timer; the timer's work —
+			// ending the card and holding the record — is exactly what a landing
+			// must not run after.
+			settleTask?.cancel()
+			settleTask = nil
+			current = nil
+		}
 		Self.log.notice(
 			"install: landed for \(watch.identifier, privacy: .public) — \(reason, privacy: .public)"
 		)
-		current = nil
 
 		let name = watch.name.isEmpty ? "App" : watch.name
 
@@ -1411,7 +1462,7 @@ final class BSInstallWatcher {
 			announce: true,
 			build: watch.expected.build
 		)
-		release()
+		release(watch.identifier)
 	}
 
 	/// The hold that kept the local server answering is over.
@@ -1419,11 +1470,20 @@ final class BSInstallWatcher {
 	/// Both halves matter: the assertion stops iOS suspending this process while
 	/// the system is still fetching the package, and the notification is what lets
 	/// the manager stop staging a hand-off nobody is waiting for any more.
-	private func release() {
-		BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.landing)
+	///
+	/// The notification names the bundle whose hand-off ended, so the manager
+	/// stops that install's server and no other.
+	private func release(_ identifier: String?) {
+		// The process-level hold stays while another watch is still live.
+		if current == nil {
+			BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.landing)
+		}
+		var info: [String: Any] = [:]
+		if let identifier { info["identifier"] = identifier }
 		NotificationCenter.default.post(
 			name: Notification.Name("BatSign.installHandOffEnded"),
-			object: nil
+			object: nil,
+			userInfo: info
 		)
 	}
 

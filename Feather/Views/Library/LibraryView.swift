@@ -198,7 +198,7 @@ struct LibraryView: View {
 					.presentationDetents([.height(200)])
 					.presentationDragIndicator(.visible)
 			}
-			.sheet(item: $_selectedSigningAppPresenting) { app in
+			.sheet(item: $_selectedSigningAppPresenting, onDismiss: _presentSignedInstallIfRequested) { app in
 				SigningView(app: app.base)
 			}
 			.sheet(isPresented: $_isImportingPresenting) {
@@ -246,11 +246,6 @@ struct LibraryView: View {
 					}
 				}
 			}
-				.onReceive(NotificationCenter.default.publisher(for: Notification.Name("Feather.installApp"))) { _ in
-					if let latest = _signedApps.first {
-						_selectedInstallAppPresenting = AnyApp(base: latest)
-					}
-				}
 				#if DEBUG
 					.onAppear {
 						if CommandLine.arguments.contains("-select") {
@@ -394,6 +389,13 @@ extension LibraryView {
 		.padding(.horizontal, 16)
 		.padding(.vertical, 13)
 		.contentShape(Rectangle())
+	}
+
+	/// "Install After Signing": the signing sheet is gone, so the install sheet
+	/// can go up — for the exact row that was just signed.
+	private func _presentSignedInstallIfRequested() {
+		guard let signed = SigningInstallRequest.take() else { return }
+		_selectedInstallAppPresenting = AnyApp(base: signed)
 	}
 
 	private func _chooseImport(_ kind: _PendingImport) {

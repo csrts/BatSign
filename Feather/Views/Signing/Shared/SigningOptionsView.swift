@@ -158,7 +158,7 @@ struct SigningOptionsView: View {
 				temporaryValue: temporaryOptions?.post_deleteAppAfterSigned
 			)
 		} footer: {
-			Text(.localized("This will delete your imported application after signing, to save on using unneeded space."))
+			Text(.localized("Delete After Signing removes the imported app once it is signed — for apps signed automatically, once the signed app has been installed. Install After Signing applies when you sign from this screen."))
 		}
 		
 		NBSection(.localized("Experiments")) {
