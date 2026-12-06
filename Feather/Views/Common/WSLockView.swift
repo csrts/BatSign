@@ -11,7 +11,12 @@ import LocalAuthentication
 struct WSLockView: View {
 	let onUnlock: () -> Void
 
+	@Environment(\.scenePhase) private var _scenePhase
 	@State private var _isAuthenticating = false
+	/// One automatic prompt per trip to the foreground. The Face ID sheet itself
+	/// makes the scene inactive and active again, so without this a cancelled
+	/// prompt would immediately ask again, forever. The Unlock button still works.
+	@State private var _didAutoPrompt = false
 
 	var body: some View {
 		ZStack {
@@ -52,7 +57,27 @@ struct WSLockView: View {
 			}
 			.padding(32)
 		}
-		.onAppear { _authenticate() }
+		// Face ID only shows its own sheet for an app that is active and in front.
+		// Asking from `onAppear` on a cold start or on the way back from the app
+		// switcher — while the scene is still inactive — is what sent people
+		// straight to the passcode screen. So ask when the scene is active.
+		.onAppear {
+			if _scenePhase == .active { _autoPrompt() }
+		}
+		.onChange(of: _scenePhase) { phase in
+			switch phase {
+			case .active: _autoPrompt()
+			case .background: _didAutoPrompt = false
+			default: break
+			}
+		}
+	}
+
+	private func _autoPrompt() {
+		guard !_didAutoPrompt else { return }
+		_didAutoPrompt = true
+		// One run loop later, so the cover is on screen before the sheet asks.
+		DispatchQueue.main.async { _authenticate() }
 	}
 
 	private func _authenticate() {
@@ -60,7 +85,15 @@ struct WSLockView: View {
 
 		let context = LAContext()
 		var error: NSError?
-		guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return }
+
+		// Check the hardware first. With Face ID / Touch ID enrolled and allowed,
+		// `.deviceOwnerAuthentication` shows the biometric prompt first and keeps
+		// the passcode only as its fallback. Without biometrics it is the passcode.
+		let hasBiometrics = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+		if !hasBiometrics {
+			error = nil
+			guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return }
+		}
 
 		_isAuthenticating = true
 		context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock BatSign") { success, _ in

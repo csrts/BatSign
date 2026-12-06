@@ -74,6 +74,8 @@
 	<array>
 		<string>localdevvpn</string>
 	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>BatSign uses Face ID to unlock the app when the lock is turned on.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
