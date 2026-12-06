@@ -121,11 +121,29 @@ final class SigningHandler: NSObject {
 			throw SigningFileHandlerError.infoPlistNotFound
 		}
 		
-		if
-			let identifier = _options.appIdentifier,
-			let oldIdentifier = infoDictionary["CFBundleIdentifier"] as? String
-		{
-			try await _modifyPluginIdentifiers(old: oldIdentifier, new: identifier, for: movedAppPath)
+		if let oldIdentifier = infoDictionary["CFBundleIdentifier"] as? String {
+			// Replacement rules (exact, `*` wildcard, regex) when nothing chose an
+			// identifier yet — the auto-sign path never opens the signing sheet.
+			if _options.appIdentifier == nil,
+			   let ruled = BundleIdentifierRules.replacement(for: oldIdentifier, rules: _options.identifiers) {
+				_options.appIdentifier = ruled
+			}
+
+			// A wildcard profile (`TEAMID.com.dev.*`) only signs identifiers under
+			// its prefix: put the main app under it, and its extensions follow.
+			let prefix = _requiredProfilePrefix()
+			let target = _options.appIdentifier ?? oldIdentifier
+			let prefixed = BundleIdentifierRules.applying(prefix: prefix, to: target)
+			if prefixed != oldIdentifier {
+				_options.appIdentifier = prefixed
+			}
+
+			if let identifier = _options.appIdentifier {
+				try await _modifyPluginIdentifiers(old: oldIdentifier, new: identifier, for: movedAppPath)
+			}
+			if let prefix {
+				try await _prefixPluginIdentifiers(with: prefix, for: movedAppPath)
+			}
 		}
 		
 		try await _modifyDict(using: infoDictionary, with: _options, to: movedAppPath)
@@ -442,6 +460,43 @@ extension SigningHandler {
 		}
 	}
 	
+	/// The bundle ID prefix the selected profile requires, e.g. `com.dev.` for
+	/// `88PMTKV88R.com.dev.*`; nil for an explicit or `TEAMID.*` profile.
+	private func _requiredProfilePrefix() -> String? {
+		guard
+			let path = _target.certificate?.provisionPath,
+			!path.isEmpty
+		 else {
+			return nil
+		}
+		let profile = CertificateReader(URL(fileURLWithPath: path)).decoded
+		return BundleIdentifierRules.requiredPrefix(from: profile)
+	}
+
+	/// Safety net after the main-ID rewrite: any nested bundle whose ID still
+	/// lacks the profile's prefix (one that never contained the main app's ID)
+	/// gets it prepended, so zsign is never handed an ID the profile rejects.
+	private func _prefixPluginIdentifiers(with prefix: String, for app: URL) async throws {
+		let pluginBundles = _enumerateFiles(at: app) {
+			$0.hasSuffix(".app") || $0.hasSuffix(".appex")
+		}
+
+		for bundleURL in pluginBundles {
+			let infoPlistURL = bundleURL.appendingPathComponent("Info.plist")
+			guard
+				let infoDict = NSDictionary(contentsOf: infoPlistURL)?.mutableCopy() as? NSMutableDictionary,
+				let identifier = infoDict["CFBundleIdentifier"] as? String
+			else {
+				continue
+			}
+			let prefixed = BundleIdentifierRules.applying(prefix: prefix, to: identifier)
+			if prefixed != identifier {
+				infoDict["CFBundleIdentifier"] = prefixed
+				infoDict.write(to: infoPlistURL, atomically: true)
+			}
+		}
+	}
+
 	private func _removePresetFiles(for app: URL) async throws {
 		var files = [
 			"_CodeSignature", // Fallbaccck for some reason the locate doesnt work

@@ -120,7 +120,7 @@ struct SigningView: View {
 			
 			if
 				let currentBundleId = app.identifier,
-				let newBundleId = _temporaryOptions.identifiers[currentBundleId]
+				let newBundleId = BundleIdentifierRules.replacement(for: currentBundleId, rules: _temporaryOptions.identifiers)
 			{
 				_temporaryOptions.appIdentifier = newBundleId
 			}

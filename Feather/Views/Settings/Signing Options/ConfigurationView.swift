@@ -33,7 +33,10 @@ struct ConfigurationView: View {
 					Label(.localized("Identifiers"), systemImage: "person.text.rectangle")
 				}
 			}footer: {
-				Text(.localized("This allows you to set rules for automatically replacing the Bundle ID/Display Name when signing an app."))
+				VStack(alignment: .leading, spacing: 6) {
+					Text(.localized("This allows you to set rules for automatically replacing the Bundle ID/Display Name when signing an app."))
+					Text(.localized("Identifier rules accept * wildcards (com.foo.* → com.bar.*) and regular expressions (re:^com\\.foo\\.(.*)$ → com.bar.$1). With a wildcard provisioning profile, the profile's prefix is added automatically."))
+				}
 			}
 			SigningOptionsView(options: $_optionsManager.options)
 		}
