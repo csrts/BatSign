@@ -252,7 +252,11 @@ struct FeatherApp: App {
 	/// fail to sign for a reason that has nothing to do with the test.
 	@MainActor
 	private func _applyTestHooks() {
+		// The Simulator tooling can pass environment variables but not launch
+		// arguments, so the same hooks are also read from BS_TEST_ARGS.
 		let arguments = CommandLine.arguments
+			+ (ProcessInfo.processInfo.environment["BS_TEST_ARGS"]?
+				.split(separator: " ").map(String.init) ?? [])
 
 		func value(after flag: String) -> String? {
 			guard let index = arguments.firstIndex(of: flag), arguments.count > index + 1 else { return nil }
