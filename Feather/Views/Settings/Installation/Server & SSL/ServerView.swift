@@ -66,7 +66,7 @@ struct ServerView: View {
 							case .failure(let error):
 								UIAlertController.showAlertWithOk(
 									title: .localized("SSL Certificates"),
-									message: "Certificate update failed.\n\n\(error.localizedDescription)"
+									message: String(localized: "Certificate update failed.\n\n\(error.localizedDescription)")
 								)
 							}
 						}

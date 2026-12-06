@@ -128,6 +128,6 @@ enum ARError: Error, LocalizedError {
 	/// matters to them is that the file is not usable, not which field of its
 	/// header was wrong.
 	var errorDescription: String? {
-		"The .deb is not a readable archive — the file may be damaged or truncated."
+		String(localized: "The .deb is not a readable archive — the file may be damaged or truncated.")
 	}
 }

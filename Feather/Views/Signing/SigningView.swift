@@ -156,7 +156,7 @@ extension SigningView {
 				}
 
 				VStack(alignment: .leading, spacing: 4) {
-					Text(_temporaryOptions.appName ?? app.name ?? "App")
+					Text(_temporaryOptions.appName ?? app.name ?? .localized("App"))
 						.font(.title3.weight(.bold))
 						.lineLimit(2)
 					Text(verbatim: _temporaryOptions.appVersion ?? app.version ?? "")
@@ -353,7 +353,7 @@ extension SigningView {
 				}
 				
 				UIAlertController.showAlert(
-					title: "Error",
+					title: .localized("Error"),
 					message: error.localizedDescription,
 					actions: [ok]
 				)

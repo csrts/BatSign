@@ -44,8 +44,8 @@ enum BSSigningMode: String, CaseIterable, Identifiable, Codable {
 
 	var title: String {
 		switch self {
-		case .oneAtATime: return "One at a Time"
-		case .collect: return "Collect, Then Sign Together"
+		case .oneAtATime: return .localized("One at a Time")
+		case .collect: return .localized("Collect, Then Sign Together")
 		}
 	}
 }
@@ -244,7 +244,7 @@ final class BSPendingSign: ObservableObject {
 	// MARK: - Storage
 
 	private static func _title(for count: Int) -> String {
-		count == 1 ? "Sign 1 App" : "Sign \(count) Apps"
+		count == 1 ? .localized("Sign 1 App") : String(localized: "Sign \(count) Apps")
 	}
 
 	private func _persist() {

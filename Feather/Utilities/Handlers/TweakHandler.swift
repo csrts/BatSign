@@ -439,15 +439,15 @@ enum TweakHandlerError: Error, LocalizedError {
 	var errorDescription: String? {
 		switch self {
 		case .unsupportedFileExtension(let name):
-			"\(name) is not a format this app can inject."
+			String(localized: "\(name) is not a format this app can inject.")
 		case .decompressionFailed(let name):
-			"\(name) could not be unpacked — the file may be damaged."
+			String(localized: "\(name) could not be unpacked — the file may be damaged.")
 		case .missingFile(let name):
-			"\(name) does not contain a file the injection needs."
+			String(localized: "\(name) does not contain a file the injection needs.")
 		case .noAccess:
-			"The tweak file could not be read."
+			String(localized: "The tweak file could not be read.")
 		case .unsafeArchiveMember(let name):
-			"The tweak tries to write outside its own folder (\(name)), so it was refused."
+			String(localized: "The tweak tries to write outside its own folder (\(name)), so it was refused.")
 		}
 	}
 }

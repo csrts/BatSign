@@ -17,8 +17,8 @@ struct ActivityView: View {
 			Group {
 				if log.entries.isEmpty {
 					ContentUnavailableCompatView(
-						title: "No Activity Yet",
-						message: "Automatic downloads, installs and renewals will appear here."
+						title: .localized("No Activity Yet"),
+						message: .localized("Automatic downloads, installs and renewals will appear here.")
 					)
 				} else {
 					List {

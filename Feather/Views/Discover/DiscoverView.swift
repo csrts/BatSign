@@ -190,10 +190,10 @@ extension DiscoverView {
 
 	private var _cornerRow: some View {
 		HStack(spacing: 10) {
-			BSCornerButton(glyph: .swap, label: "Updates", standalone: true) {
+			BSCornerButton(glyph: .swap, label: .localized("Updates"), standalone: true) {
 				_isUpdatesPresenting = true
 			}
-			BSCornerButton(glyph: .gear, label: "Settings", standalone: true) {
+			BSCornerButton(glyph: .gear, label: .localized("Settings"), standalone: true) {
 				_isSettingsPresenting = true
 			}
 		}

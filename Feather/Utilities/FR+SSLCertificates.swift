@@ -106,18 +106,18 @@ extension FR {
 		var errorDescription: String? {
 			switch self {
 			case .allDownloadsFailed(let failures):
-				return "Could not find a usable SSL certificate. "
+				return String.localized("Could not find a usable SSL certificate.") + " "
 					+ failures.joined(separator: " | ")
 			case .invalidPack(let reason):
-				return "The downloaded SSL certificate is invalid: \(reason)"
+				return String(localized: "The downloaded SSL certificate is invalid: \(reason)")
 			case .revokedCertificate(let reason):
-				return "The SSL certificate is revoked: \(reason)"
+				return String(localized: "The SSL certificate is revoked: \(reason)")
 			case .trustFailed(let reason):
-				return "iOS rejected the SSL certificate: \(reason)"
+				return String(localized: "iOS rejected the SSL certificate: \(reason)")
 			case .revocationUnknown(let reason):
-				return "The SSL certificate revocation status could not be confirmed: \(reason)"
+				return String(localized: "The SSL certificate revocation status could not be confirmed: \(reason)")
 			case .fileUpdateFailed(let error):
-				return "The SSL certificate files could not be updated: \(error.localizedDescription)"
+				return String(localized: "The SSL certificate files could not be updated: \(error.localizedDescription)")
 			}
 		}
 	}

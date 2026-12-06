@@ -48,15 +48,15 @@ final class DownloadRescue: NSObject, URLSessionDataDelegate {
 		var errorDescription: String? {
 			switch self {
 			case .httpStatus(let status):
-				return "The server answered HTTP \(status) for this file."
+				return String(localized: "The server answered HTTP \(status) for this file.")
 			case .notSaved(let reason):
 				return reason
 			case .incomplete(let got, let want):
 				let have = ByteCountFormatter.string(fromByteCount: got, countStyle: .file)
 				let needed = ByteCountFormatter.string(fromByteCount: want, countStyle: .file)
-				return "The file arrived incomplete — \(have) of \(needed)."
+				return String(localized: "The file arrived incomplete — \(have) of \(needed).")
 			case .simulatedWriteFailure:
-				return "BatSign could not write the file to storage."
+				return String(localized: "BatSign could not write the file to storage.")
 			}
 		}
 	}
@@ -120,7 +120,7 @@ final class DownloadRescue: NSObject, URLSessionDataDelegate {
 		do {
 			try fm.createDirectoryIfNeeded(at: destination.deletingLastPathComponent())
 			guard fm.createFile(atPath: partial.path, contents: nil) else {
-				throw RescueError.notSaved("BatSign could not create the file in its download folder.")
+				throw RescueError.notSaved(String(localized: "BatSign could not create the file in its download folder."))
 			}
 			let handle = try FileHandle(forWritingTo: partial)
 

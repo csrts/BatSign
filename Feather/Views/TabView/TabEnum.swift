@@ -48,7 +48,7 @@ enum TabEnum: String, CaseIterable, Hashable {
 		case .apps: BSAppsView()
 		case .library: LibraryView()
 		case .updates: UpdatesView()
-		case .search: BSAppsView(title: "Search")
+		case .search: BSAppsView(title: .localized("Search"))
 		}
 	}
 

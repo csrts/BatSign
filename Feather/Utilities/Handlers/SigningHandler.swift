@@ -56,10 +56,10 @@ final class SigningHandler: NSObject {
 		/// What the live card says while this stage is running.
 		var detail: String {
 			switch self {
-			case .preparing: return "Preparing the package"
-			case .modifying: return "Modifying the app"
-			case .sealing: return "Sealing the signature"
-			case .finishing: return "Finishing up"
+			case .preparing: return .localized("Preparing the package")
+			case .modifying: return .localized("Modifying the app")
+			case .sealing: return .localized("Sealing the signature")
+			case .finishing: return .localized("Finishing up")
 			}
 		}
 	}
@@ -653,11 +653,11 @@ enum SigningFileHandlerError: Error, LocalizedError {
 	
 	var errorDescription: String? {
 		switch self {
-		case .appNotFound: "Unable to locate bundle path."
-		case .infoPlistNotFound: "Unable to locate info.plist path."
-		case .missingCertifcate: "No certificate was specified."
-		case .disinjectFailed: "Removing mach-O load paths failed."
-	case .signFailed: "Signing failed."
+		case .appNotFound: String.localized("Unable to locate bundle path.")
+		case .infoPlistNotFound: String.localized("Unable to locate info.plist path.")
+		case .missingCertifcate: String.localized("No certificate was specified.")
+		case .disinjectFailed: String.localized("Removing mach-O load paths failed.")
+	case .signFailed: String.localized("Signing failed.")
 		}
 	}
 }

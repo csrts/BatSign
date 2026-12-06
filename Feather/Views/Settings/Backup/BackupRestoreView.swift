@@ -149,10 +149,9 @@ extension BackupRestoreView {
 				}
 			}
 
-			_statusMessage = .localized("Restored %lld settings and %lld sources.")
-				.replacingOccurrences(of: "%lld", with: "\(restored), \(sources.count)")
+			_statusMessage = .localized("Restored %lld settings and %lld sources.", arguments: restored, sources.count)
 		} catch {
-			_statusMessage = .localized("Restore failed: %@").replacingOccurrences(of: "%@", with: error.localizedDescription)
+			_statusMessage = .localized("Restore failed: %@", arguments: error.localizedDescription)
 		}
 	}
 }

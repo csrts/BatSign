@@ -229,7 +229,7 @@ extension SourceAppsDetailView {
 	@ViewBuilder
 	private var _whatsNewSection: some View {
 		if let whatsNew = _whatsNew {
-			_section("What's New") {
+			_section(.localized("What's New")) {
 				VStack(alignment: .leading, spacing: 6) {
 					HStack(alignment: .firstTextBaseline) {
 						Text("Version \(whatsNew.version)")
@@ -275,7 +275,7 @@ extension SourceAppsDetailView {
 	@ViewBuilder
 	private var _previewSection: some View {
 		if !_shots.isEmpty {
-			_section("Preview") {
+			_section(.localized("Preview")) {
 				_screenshots(_shots)
 			}
 		}
@@ -285,7 +285,7 @@ extension SourceAppsDetailView {
 	@ViewBuilder
 	private var _descriptionSection: some View {
 		if let description = _description {
-			_section("Description") {
+			_section(.localized("Description")) {
 				ExpandableText(text: description, lineLimit: 4)
 					.font(.system(size: 15))
 					.foregroundStyle(BSStore.secondary)
@@ -298,7 +298,7 @@ extension SourceAppsDetailView {
 	@ViewBuilder
 	private var _permissionsSection: some View {
 		if let permissions = _permissions {
-			_section("Permissions") {
+			_section(.localized("Permissions")) {
 				VStack(alignment: .leading, spacing: 12) {
 					ForEach(Array(permissions.enumerated()), id: \.offset) { _, item in
 						VStack(alignment: .leading, spacing: 2) {
@@ -319,7 +319,7 @@ extension SourceAppsDetailView {
 	/// The store's Information list: label on the leading edge, value on the
 	/// trailing, hairlines between.
 	private var _informationSection: some View {
-		_section("Information") {
+		_section(.localized("Information")) {
 			VStack(spacing: 0) {
 				let rows = _information
 				ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -376,7 +376,7 @@ extension SourceAppsDetailView {
 
 				// The store's own one-line subtitle sits directly under the
 				// name, the way it does on every app page.
-				Text(app.subtitle ?? app.developer ?? source.name ?? "App")
+				Text(app.subtitle ?? app.developer ?? source.name ?? .localized("App"))
 					.font(.system(size: 15))
 					.foregroundStyle(BSStore.secondary)
 					.lineLimit(2)
@@ -419,19 +419,19 @@ extension SourceAppsDetailView {
 	private var _statsColumns: [(eyebrow: String, value: String, star: Bool)] {
 		var columns: [(String, String, Bool)] = []
 
-		columns.append(("VERSION", app.currentVersion ?? _store?.version ?? "—", false))
+		columns.append((String.localized("VERSION"), app.currentVersion ?? _store?.version ?? "—", false))
 
 		if let rating = _store?.rating {
-			columns.append(("RATING", rating.formatted(.number.precision(.fractionLength(1))), true))
+			columns.append((String.localized("RATING"), rating.formatted(.number.precision(.fractionLength(1))), true))
 		}
 		if let age = _store?.age {
-			columns.append(("AGE", age, false))
+			columns.append((String.localized("AGE"), age, false))
 		}
 		if let size = app.size ?? _store?.bytes {
-			columns.append(("SIZE", size.formattedByteCount, false))
+			columns.append((String.localized("SIZE"), size.formattedByteCount, false))
 		}
 		if _store?.rating == nil, _store?.age == nil, let date = app.currentDate?.date {
-			columns.append(("UPDATED", date.formatted(date: .abbreviated, time: .omitted), false))
+			columns.append((String.localized("UPDATED"), date.formatted(date: .abbreviated, time: .omitted), false))
 		}
 		return columns
 	}
@@ -641,20 +641,20 @@ extension SourceAppsDetailView {
 	/// the store's provenance last.
 	private var _information: [(label: String, value: String)] {
 		var rows: [(String, String)] = []
-		if let identifier = app.id { rows.append(("Bundle ID", identifier)) }
-		if let version = app.currentVersion { rows.append(("Version", version)) }
+		if let identifier = app.id { rows.append((String.localized("Bundle ID"), identifier)) }
+		if let version = app.currentVersion { rows.append((String.localized("Version"), version)) }
 		if let category = app.category ?? _store?.category, !category.isEmpty {
-			rows.append(("Category", category))
+			rows.append((String.localized("Category"), category))
 		}
 		if let date = app.currentDate?.date {
-			rows.append(("Updated", date.formatted(date: .abbreviated, time: .omitted)))
+			rows.append((String.localized("Updated"), date.formatted(date: .abbreviated, time: .omitted)))
 		}
-		if let size = app.size ?? _store?.bytes { rows.append(("Size", size.formattedByteCount)) }
+		if let size = app.size ?? _store?.bytes { rows.append((String.localized("Size"), size.formattedByteCount)) }
 		if let developer = app.developer ?? _store?.developer, !developer.isEmpty {
-			rows.append(("Developer", developer))
+			rows.append((String.localized("Developer"), developer))
 		}
-		if let sourceName = source.name { rows.append(("Source", sourceName)) }
-		if let website = source.website?.absoluteString { rows.append(("Website", website)) }
+		if let sourceName = source.name { rows.append((String.localized("Source"), sourceName)) }
+		if let website = source.website?.absoluteString { rows.append((String.localized("Website"), website)) }
 		return rows
 	}
 

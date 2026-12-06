@@ -452,7 +452,7 @@ final class BSBackgroundTasks {
 			AutoSignManager.shared.announceDownloadFailed(
 				name: name,
 				identifier: pending.bundleID ?? pending.transferID,
-				message: "BatSign tried to finish this download several times after interruptions and removed it. Download it again from the source."
+				message: .localized("BatSign tried to finish this download several times after interruptions and removed it. Download it again from the source.")
 			)
 			BSJobJournal.shared.clear(reason: "too many interruptions")
 			return
@@ -506,7 +506,7 @@ final class BSBackgroundTasks {
 			LiveStatus.begin(
 				appID: live.liveID,
 				appName: live.cardName,
-				detail: "Resuming…",
+				detail: .localized("Resuming…"),
 				bundleID: live.bundleID,
 				mode: CompressionMode.stored.label
 			)
