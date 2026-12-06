@@ -1109,9 +1109,11 @@ struct FeatherApp: App {
 						return
 					}
 
-					defer { url.stopAccessingSecurityScopedResource() }
-
+					// Released only once the import has finished: the copy runs in a
+					// detached task, and a `defer` here gave the access back before
+					// that task had read a byte, so Files/iCloud imports failed.
 					FR.handlePackageFile(url) { error in
+						url.stopAccessingSecurityScopedResource()
 						if let error {
 							_showImportFailure(url, reason: error.localizedDescription)
 						}

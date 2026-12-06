@@ -1,0 +1,331 @@
+diff --git a/src/openssl.cpp b/src/openssl.cpp
+index bdba622..d8d0148 100644
+--- a/src/openssl.cpp
++++ b/src/openssl.cpp
+@@ -7,6 +7,7 @@
+ #include <openssl/provider.h>
+ #include <openssl/pkcs12.h>
+ #include <openssl/conf.h>
++#include <mutex>
+ 
+ const char* ZSignAsset::s_szAppleDevCACert = ""
+ "-----BEGIN CERTIFICATE-----\n"
+@@ -563,6 +564,26 @@ ZSignAsset::ZSignAsset()
+ 	m_bSHA256Only = false;
+ }
+ 
++ZSignAsset::~ZSignAsset()
++{
++	if (NULL != m_evpPKey) {
++		EVP_PKEY_free((EVP_PKEY*)m_evpPKey);
++		m_evpPKey = NULL;
++	}
++	if (NULL != m_x509Cert) {
++		X509_free((X509*)m_x509Cert);
++		m_x509Cert = NULL;
++	}
++}
++
++void ZSignAsset::LoadLegacyProviderOnce()
++{
++	static std::once_flag s_legacyOnce;
++	std::call_once(s_legacyOnce, []() {
++		OSSL_PROVIDER_load(NULL, "legacy");
++	});
++}
++
+ bool ZSignAsset::Init(
+ 	const string& strCertFile,
+ 	const string& strPKeyFile, 
+@@ -620,7 +641,7 @@ bool ZSignAsset::Init(
+ 			evpPKey = d2i_PrivateKey_bio(bioPKey, NULL);
+ 			if (NULL == evpPKey) {
+ 				BIO_reset(bioPKey);
+-				OSSL_PROVIDER_load(NULL, "legacy");
++				LoadLegacyProviderOnce();
+ 				PKCS12* p12 = d2i_PKCS12_bio(bioPKey, NULL);
+ 				if (NULL != p12) {
+ 					if (0 == PKCS12_parse(p12, strPassword.c_str(), &evpPKey, &x509Cert, NULL)) {
+@@ -667,6 +688,7 @@ bool ZSignAsset::Init(
+ 				x509Cert = d2i_X509_bio(bioCert, NULL);
+ 				if (NULL != x509Cert) {
+ 					if (X509_check_private_key(x509Cert, evpPKey)) {
++						BIO_free(bioCert);
+ 						break;
+ 					}
+ 					X509_free(x509Cert);
+@@ -679,11 +701,14 @@ bool ZSignAsset::Init(
+ 
+ 	if (NULL == x509Cert) {
+ 		ZLog::Error(">>> Can't find paired certificate and private key!\n");
++		EVP_PKEY_free(evpPKey);
+ 		return false;
+ 	}
+ 
+ 	if (!GetCertSubjectCN(x509Cert, m_strSubjectCN)) {
+ 		ZLog::Error(">>> Can't find paired certificate subject common name!\n");
++		X509_free(x509Cert);
++		EVP_PKEY_free(evpPKey);
+ 		return false;
+ 	}
+ 
+diff --git a/src/openssl.h b/src/openssl.h
+index 935995d..e4d5c4a 100644
+--- a/src/openssl.h
++++ b/src/openssl.h
+@@ -5,6 +5,12 @@ class ZSignAsset
+ {
+ public:
+ 	ZSignAsset();
++	~ZSignAsset();
++	// Owns m_evpPKey / m_x509Cert; copying would double-free.
++	ZSignAsset(const ZSignAsset&) = delete;
++	ZSignAsset& operator=(const ZSignAsset&) = delete;
++	// Loads the OpenSSL "legacy" provider exactly once per process.
++	static void LoadLegacyProviderOnce();
+ 
+ public:
+ 	bool Init(const string& strCertFile, 
+diff --git a/src/zsign.mm b/src/zsign.mm
+index 36d1cb3..24c0440 100644
+--- a/src/zsign.mm
++++ b/src/zsign.mm
+@@ -262,7 +262,7 @@ int checkCert(
+ 	strProvFile = [prov cStringUsingEncoding:NSUTF8StringEncoding];
+ 	strPassword = [pass cStringUsingEncoding:NSUTF8StringEncoding];
+ 
+-	__block ZSignAsset zsa;
++	ZSignAsset zsa;
+ 		
+ 	if (!zsa.Init(strCertFile, strPKeyFile, strProvFile, strEntitleFile, strPassword, false, false, false)) {
+ 		completionHandler(2, nil, @"Unable to initialize certificate. Please check your password.");
+@@ -270,8 +270,36 @@ int checkCert(
+ 	}
+ 		
+ 	X509* cert = (X509*)zsa.m_x509Cert;
+-	BIO *brother1;
+-	unsigned long issuerHash = X509_issuer_name_hash((X509*)cert);
++	if (!cert) {
++		completionHandler(2, nil, @"Error loading cert or issuer");
++		return -4;
++	}
++	
++	// Everything the async OCSP callback needs is computed up-front so the
++	// block never touches `zsa` (which owns `cert` and is freed on return).
++	NSDate *expirationDate = nil;
++	{
++		ASN1_TIME *expirationDateAsn1 = X509_get_notAfter(cert);
++		if (expirationDateAsn1 && expirationDateAsn1->data && expirationDateAsn1->length > 0) {
++			NSString *raw = [[NSString alloc] initWithBytes:expirationDateAsn1->data
++													 length:(NSUInteger)expirationDateAsn1->length
++												   encoding:NSASCIIStringEncoding];
++			if (raw) {
++				// UTCTime (YYMMDDHHMMSSZ) needs the century; GeneralizedTime already has it.
++				NSString *fullDateString = (expirationDateAsn1->type == V_ASN1_UTCTIME)
++					? [NSString stringWithFormat:@"20%@", raw]
++					: raw;
++				NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
++				formatter.dateFormat = @"yyyyMMddHHmmss'Z'";
++				formatter.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
++				formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
++				expirationDate = [formatter dateFromString:fullDateString];
++			}
++		}
++	}
++	
++	BIO *brother1 = NULL;
++	unsigned long issuerHash = X509_issuer_name_hash(cert);
+ 	if (0x817d2f7a == issuerHash) {
+ 		brother1 = BIO_new_mem_buf(ZSignAsset::s_szAppleDevCACert, (int)strlen(ZSignAsset::s_szAppleDevCACert));
+ 	} else if (0x9b16b75c == issuerHash) {
+@@ -288,55 +316,89 @@ int checkCert(
+ 	}
+ 		
+ 	X509 *issuer = PEM_read_bio_X509(brother1, NULL, 0, NULL);
++	BIO_free(brother1);
++	brother1 = NULL;
+ 	
+-	if (!cert || !issuer) {
++	if (!issuer) {
+ 		completionHandler(2, nil, @"Error loading cert or issuer");
+ 		return -4;
+ 	}
+ 	
+ 	// Extract OCSP URL from cert
+-	STACK_OF(ACCESS_DESCRIPTION)* aia = (STACK_OF(ACCESS_DESCRIPTION)*)X509_get_ext_d2i((X509*)cert, NID_info_access, 0, 0);
++	STACK_OF(ACCESS_DESCRIPTION)* aia = (STACK_OF(ACCESS_DESCRIPTION)*)X509_get_ext_d2i(cert, NID_info_access, 0, 0);
+ 	if (!aia) {
++		X509_free(issuer);
+ 		completionHandler(2, nil, @"No AIA (OCSP) extension found in certificate");
+ 		return -5;
+ 	}
+ 	
+-	ASN1_IA5STRING* uri = nullptr;
++	NSString *uriString = nil;
+ 	for (int i = 0; i < sk_ACCESS_DESCRIPTION_num(aia); i++) {
+ 		ACCESS_DESCRIPTION* ad = sk_ACCESS_DESCRIPTION_value(aia, i);
+-		if (OBJ_obj2nid(ad->method) == NID_ad_OCSP &&
++		if (ad && ad->location &&
++			OBJ_obj2nid(ad->method) == NID_ad_OCSP &&
+ 			ad->location->type == GEN_URI) {
+-			uri = ad->location->d.uniformResourceIdentifier;
+-			
++			ASN1_IA5STRING* uri = ad->location->d.uniformResourceIdentifier;
++			if (uri && uri->data && uri->length > 0) {
++				uriString = [[NSString alloc] initWithBytes:uri->data
++													 length:(NSUInteger)uri->length
++												   encoding:NSUTF8StringEncoding];
++			}
+ 			break;
+ 		}
+ 	}
++	sk_ACCESS_DESCRIPTION_pop_free(aia, ACCESS_DESCRIPTION_free);
++	aia = NULL;
+ 	
+-	if (!uri) {
++	NSURL *ocspURL = uriString ? [NSURL URLWithString:uriString] : nil;
++	if (!ocspURL) {
++		X509_free(issuer);
+ 		completionHandler(2, nil, @"No OCSP URI found in certificate.");
+ 		return -6;
+ 	}
+ 	
++	// One CERTID goes into the request (ownership transferred), a second one
++	// is kept for matching the response and is freed by the callback.
++	OCSP_CERTID* lookup_id = OCSP_cert_to_id(nullptr, cert, issuer);
+ 	OCSP_REQUEST* req = OCSP_REQUEST_new();
+-	OCSP_CERTID* cert_id = OCSP_cert_to_id(nullptr, (X509*)cert, issuer);
+-	OCSP_request_add0_id(req, cert_id);  // Ownership transferred to request
+-	cert_id = OCSP_cert_to_id(nullptr, (X509*)cert, issuer);
+-	unsigned char* der = 0;
++	OCSP_CERTID* req_id = OCSP_cert_to_id(nullptr, cert, issuer);
++	X509_free(issuer);
++	issuer = NULL;
++	
++	bool reqOK = (lookup_id && req && req_id);
++	if (reqOK) {
++		if (OCSP_request_add0_id(req, req_id)) {
++			req_id = NULL; // now owned by req
++		} else {
++			reqOK = false;
++		}
++	}
++	if (!reqOK) {
++		if (req_id) OCSP_CERTID_free(req_id);
++		if (lookup_id) OCSP_CERTID_free(lookup_id);
++		if (req) OCSP_REQUEST_free(req);
++		completionHandler(2, nil, @"Unable to build OCSP request.");
++		return -7;
++	}
++	
++	unsigned char* der = NULL;
+ 	int len = i2d_OCSP_REQUEST(req, &der);
++	OCSP_REQUEST_free(req);
++	req = NULL;
++	if (len <= 0 || !der) {
++		if (der) OPENSSL_free(der);
++		OCSP_CERTID_free(lookup_id);
++		completionHandler(2, nil, @"Unable to build OCSP request.");
++		return -7;
++	}
+ 	
+-	NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithUTF8String:(const char *)uri->data]]];
++	NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:ocspURL];
+ 	[request setHTTPMethod:@"POST"];
+-	[request setHTTPBody:[NSData dataWithBytes:der length:len]];
++	[request setHTTPBody:[NSData dataWithBytes:der length:(NSUInteger)len]];
+ 	[request setValue:@"application/ocsp-request" forHTTPHeaderField:@"Content-Type"];
+ 	[request setValue:@"application/ocsp-response" forHTTPHeaderField:@"Accept"];
+-	
+ 	OPENSSL_free(der);
+-	if (aia) {
+-		sk_ACCESS_DESCRIPTION_pop_free(aia, ACCESS_DESCRIPTION_free);
+-	}
+-	OCSP_REQUEST_free(req);
+-	X509_free(issuer);
+-	BIO_free(brother1);
++	der = NULL;
+ 	
+ 	NSURLSession *session = [NSURLSession sharedSession];
+ 	NSURLSessionDataTask *task = [session dataTaskWithRequest:request
+@@ -344,42 +406,51 @@ int checkCert(
+ 																NSURLResponse * _Nullable response,
+ 																NSError * _Nullable error) {
+ 		if (error) {
++			OCSP_CERTID_free(lookup_id);
+ 			completionHandler(2, nil, error.localizedDescription);
+ 			return;
+ 		}
+ 		
+-		NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+-		if (httpResponse.statusCode == 200 && data) {
+-			// You can save `data` or parse the response
+-			const void *respBytes = [data bytes];
+-			OCSP_RESPONSE *resp;
+-			d2i_OCSP_RESPONSE(&resp, (const unsigned char**)&respBytes, data.length);
+-			OCSP_BASICRESP *basic = OCSP_response_get1_basic(resp);
+-			ASN1_TIME *expirationDateAsn1 = X509_get_notAfter(cert);
+-			NSString *fullDateString = [NSString stringWithFormat:@"20%s", expirationDateAsn1->data];
+-			
+-			NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+-			formatter.dateFormat = @"yyyyMMddHHmmss'Z'";
+-			formatter.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+-			formatter.locale = NSLocale.currentLocale;
+-			NSDate *expirationDate = [formatter dateFromString:fullDateString];
+-			
+-			int status, reason;
+-			if (OCSP_resp_find_status(basic, cert_id, &status, &reason, NULL, NULL, NULL)) {
+-				completionHandler(status, expirationDate, nil);
+-			} else {
+-				completionHandler(2, expirationDate, nil);
+-			}
+-			
+-			OCSP_CERTID_free(cert_id);
+-			OCSP_BASICRESP_free(basic);
+-			OCSP_RESPONSE_free(resp);
+-			
+-			
+-		} else {
++		NSHTTPURLResponse *httpResponse = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
++		if (!httpResponse || httpResponse.statusCode != 200 || data.length == 0 || data.length > (NSUInteger)LONG_MAX) {
++			OCSP_CERTID_free(lookup_id);
+ 			completionHandler(2, nil, @"Invalid response or no data");
+ 			return;
+ 		}
++		
++		const unsigned char *p = (const unsigned char *)data.bytes;
++		OCSP_RESPONSE *resp = d2i_OCSP_RESPONSE(NULL, &p, (long)data.length);
++		if (!resp) {
++			OCSP_CERTID_free(lookup_id);
++			completionHandler(2, expirationDate, @"Invalid OCSP response");
++			return;
++		}
++		if (OCSP_response_status(resp) != OCSP_RESPONSE_STATUS_SUCCESSFUL) {
++			OCSP_RESPONSE_free(resp);
++			OCSP_CERTID_free(lookup_id);
++			completionHandler(2, expirationDate, @"OCSP responder returned an error status");
++			return;
++		}
++		OCSP_BASICRESP *basic = OCSP_response_get1_basic(resp);
++		if (!basic) {
++			OCSP_RESPONSE_free(resp);
++			OCSP_CERTID_free(lookup_id);
++			completionHandler(2, expirationDate, @"Invalid OCSP response");
++			return;
++		}
++		
++		int status = 0, reason = 0;
++		int found = OCSP_resp_find_status(basic, lookup_id, &status, &reason, NULL, NULL, NULL);
++		
++		OCSP_CERTID_free(lookup_id);
++		OCSP_BASICRESP_free(basic);
++		OCSP_RESPONSE_free(resp);
++		
++		if (found) {
++			completionHandler(status, expirationDate, nil);
++		} else {
++			completionHandler(2, expirationDate, nil);
++		}
+ 	}];
+ 	
+ 	[task resume];

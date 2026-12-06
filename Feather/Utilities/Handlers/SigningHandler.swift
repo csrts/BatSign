@@ -567,18 +567,24 @@ extension SigningHandler {
 		}
 		
 		for fileURL in machoFiles {
+			let target: URL
 			switch fileURL.pathExtension {
 			case "dylib":
-				LCPatchMachOFixupARM64eSlice(fileURL.path)
+				target = fileURL
 			case "framework":
-				if
+				guard
 					let bundle = Bundle(url: fileURL),
 					let execURL = bundle.executableURL
-				{
-					LCPatchMachOFixupARM64eSlice(execURL.path)
+				else {
+					continue
 				}
+				target = execURL
 			default:
 				continue
+			}
+			// A malformed slice is reported and skipped, never written through.
+			if let message = LCPatchMachOFixupARM64eSlice(target.path) {
+				Logger.signing.warning("[\(self._uuid)] arm64e fixup skipped \(target.lastPathComponent): \(message)")
 			}
 		}
 	}

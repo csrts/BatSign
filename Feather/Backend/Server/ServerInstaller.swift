@@ -106,12 +106,14 @@ class ServerInstaller: Identifiable, ObservableObject {
 				
 				return req.fileio.streamFile(
 					at: packageUrl.path
-				) { result in
+				) { [weak self] result in
+					// Weak: a strong capture here could make this NIO thread the
+					// one that releases the installer, running `deinit` off-main.
 					switch result {
 					case .success:
-						self._updateStatus(.installing)
+						self?._updateStatus(.installing)
 					case .failure(let error):
-						self._updateStatus(.broken(error))
+						self?._updateStatus(.broken(error))
 					}
 
 				}
@@ -125,17 +127,30 @@ class ServerInstaller: Identifiable, ObservableObject {
 		}
 	}
 	
+	/// Serial queue the Vapor applications are torn down on.
+	///
+	/// `Application.shutdown()` is synchronous and, for a `.createNew` event loop
+	/// group, ends in `syncShutdownGracefully` — which blocks the caller and traps
+	/// if the caller is one of that group's own event loops. `deinit` can run on
+	/// any thread (including a NIO one when a route handler drops the last
+	/// reference), so shutdown is never done inline: the application is handed to
+	/// this queue, which is neither main nor an event loop.
+	private static let _shutdownQueue = DispatchQueue(label: "app.batsign.installer.shutdown", qos: .utility)
+
 	private func _shutdownServer() {
-		guard _needsShutdown else { return }
+		guard _needsShutdown, let server = _server else { return }
 		
 		_needsShutdown = false
-		_server?.server.shutdown()
-		_server?.shutdown()
+		Self._shutdownQueue.async {
+			server.server.shutdown()
+			server.shutdown()
+		}
 	}
 	
 	private func _updateStatus(_ newStatus: InstallerStatusViewModel.InstallerStatus) {
+		let viewModel = self.viewModel
 		DispatchQueue.main.async {
-			self.viewModel.status = newStatus
+			viewModel.status = newStatus
 		}
 	}
 		
