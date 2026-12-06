@@ -159,16 +159,15 @@ class TweakHandler {
 		// this is not a good solution, at most this would work for basic tweaks
 		// we recommend you use newer theos to compile, and make sure it works
 		// using the ellekit framework
-		_ = Zsign.changeDylibPath(
-			appExecutable: destinationURL.path,
-			for: "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-			with: "@rpath/CydiaSubstrate.framework/CydiaSubstrate"
-		)
+		try _rewriteSubstratePath(in: destinationURL)
 		// inject if there's a valid app main executable
-		_ = Zsign.injectDyLib(
+		guard Zsign.injectDyLib(
 			appExecutable: appexe.path,
 			with: "\(_options.injectPath.rawValue)\(injectFolder.rawValue)\(destinationURL.lastPathComponent)"
-		)
+		) else {
+			// Ignoring this produced a "successfully signed" app with no tweak.
+			throw TweakHandlerError.injectionFailed(destinationURL.lastPathComponent)
+		}
 
 		_injectedDylibNames.append(destinationURL.lastPathComponent)
 	}
@@ -186,16 +185,31 @@ class TweakHandler {
 		// this is not a good solution, at most this would work for basic tweaks
 		// we recommend you use newer theos to compile, and make sure it works
 		// using the ellekit framework
-		_ = Zsign.changeDylibPath(
-			appExecutable: fexe.path,
-			for: "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
-			with: "@rpath/CydiaSubstrate.framework/CydiaSubstrate"
-		)
+		try _rewriteSubstratePath(in: fexe)
 		// inject if there's a valid app main executable
-		_ = Zsign.injectDyLib(
+		guard Zsign.injectDyLib(
 			appExecutable: appexe.path,
 			with: "@executable_path/Frameworks/\(framework.lastPathComponent)/\(fexe.lastPathComponent)"
-		)
+		) else {
+			throw TweakHandlerError.injectionFailed(framework.lastPathComponent)
+		}
+	}
+
+	/// Points a hard-linked CydiaSubstrate reference at the bundled framework.
+	///
+	/// `changeDylibPath` also returns false when the binary simply does not
+	/// reference the old path (the common, fine case), so the reference is
+	/// looked for first and only a failed rewrite of a present one is an error.
+	private func _rewriteSubstratePath(in binary: URL) throws {
+		let oldPath = "/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"
+		guard Zsign.listDylibs(appExecutable: binary.path).contains(oldPath) else { return }
+		guard Zsign.changeDylibPath(
+			appExecutable: binary.path,
+			for: oldPath,
+			with: "@rpath/CydiaSubstrate.framework/CydiaSubstrate"
+		) else {
+			throw TweakHandlerError.pathRewriteFailed(binary.lastPathComponent)
+		}
 	}
 	
 	// Extracy imported deb file
@@ -431,6 +445,8 @@ enum TweakHandlerError: Error, LocalizedError {
 	case missingFile(String)
 	case noAccess
 	case unsafeArchiveMember(String)
+	case injectionFailed(String)
+	case pathRewriteFailed(String)
 
 	/// What the user is told. These reach a notification, a popup and the
 	/// activity log, so they are sentences rather than the enum's own
@@ -448,6 +464,10 @@ enum TweakHandlerError: Error, LocalizedError {
 			String(localized: "The tweak file could not be read.")
 		case .unsafeArchiveMember(let name):
 			String(localized: "The tweak tries to write outside its own folder (\(name)), so it was refused.")
+		case .injectionFailed(let name):
+			String(localized: "\(name) could not be injected into the app.")
+		case .pathRewriteFailed(let name):
+			String(localized: "The load path in \(name) could not be rewritten.")
 		}
 	}
 }

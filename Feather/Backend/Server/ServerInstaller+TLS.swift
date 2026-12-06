@@ -71,9 +71,16 @@ extension ServerInstaller {
 		// Preserve the existing local installation behavior: use TLS when a
 		// certificate is configured and usable; otherwise serve via the local
 		// listener as before. The OTA manifest's URLs must match this choice.
-		if getServerMethod() != 1, Self.hasCertificateMaterial(), let tls = try tls() {
-			app.http.server.configuration.tlsConfiguration = tls
-			usesTLS = true
+		do {
+			if getServerMethod() != 1, Self.hasCertificateMaterial(), let tls = try tls() {
+				app.http.server.configuration.tlsConfiguration = tls
+				usesTLS = true
+			}
+		} catch {
+			// The Application already exists: it has to be shut down before it
+			// is dropped (Vapor asserts in DEBUG, leaks its event loops otherwise).
+			Self.shutdownDetached(app)
+			throw error
 		}
 
 		app.http.server.configuration.hostname = sni()

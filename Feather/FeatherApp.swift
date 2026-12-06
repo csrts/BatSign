@@ -7,6 +7,7 @@
 
 import SwiftUI
 import Nuke
+import Zip
 import IDeviceSwift
 import OSLog
 #if DEBUG
@@ -1006,7 +1007,7 @@ struct FeatherApp: App {
 		let newest = cards.first
 		let description = newest.map {
 			let state = $0.content.state
-			return "\(state.phase.rawValue) \(Int((state.progress * 100).rounded()))% mode=\(state.mode ?? "-")"
+			return "\(state.phase.rawValue) \(safePercent(state.progress, rounded: true))% mode=\(state.mode ?? "-")"
 		} ?? "-"
 		Logger(subsystem: "app.batsign.ios", category: "livedemo")
 			.notice("livedemo: \(step, privacy: .public) — cards=\(cards.count, privacy: .public) \(description, privacy: .public)")
@@ -1146,6 +1147,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 		_ application: UIApplication,
 		didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
 	) -> Bool {
+		// Zip keeps its accepted extensions in a global set that is not
+		// synchronised; registering them per import raced concurrent unzips.
+		Zip.addCustomFileExtension("ipa")
+		Zip.addCustomFileExtension("tipa")
 		_createPipeline()
 		_createDocumentsDirectories()
 		ResetView.clearWorkCache()

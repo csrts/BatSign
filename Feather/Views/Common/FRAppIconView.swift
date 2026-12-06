@@ -47,9 +47,12 @@ final class FRAppIconLoader: ObservableObject {
 		}
 
 		task?.cancel()
+		// UIKit is read here, on the main actor; the renderer only gets values.
+		let scale = UIScreen.main.scale
+		let systemStyle = UIScreen.main.traitCollection.userInterfaceStyle
 		task = Task {
 			let generated = await Task.detached(priority: .userInitiated) {
-				return iconTest(bundleURL)
+				return iconTest(bundleURL, scale, systemStyle)
 			}.value
 
 			guard !Task.isCancelled else { return }

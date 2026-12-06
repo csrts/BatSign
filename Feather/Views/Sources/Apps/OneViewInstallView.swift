@@ -148,7 +148,7 @@ struct WSOneViewGetButton: View {
 							.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
 							.rotationEffect(.degrees(-90))
 							.frame(width: 31, height: 31)
-						Text(verbatim: "\(Int(_progress * 100))")
+						Text(verbatim: "\(safePercent(_progress))")
 							.font(.system(size: 9, weight: .bold).monospacedDigit())
 							.foregroundStyle(.tint)
 					}
@@ -462,7 +462,7 @@ extension OneViewInstallView {
 						Text("Downloading")
 							.font(.subheadline.weight(.semibold))
 						Spacer()
-						Text(verbatim: "\(Int(download.overallProgress * 100))%")
+						Text(verbatim: "\(safePercent(download.overallProgress))%")
 							.font(.subheadline.weight(.semibold).monospacedDigit())
 							.contentTransition(.numericText())
 					}

@@ -1,3 +1,216 @@
+diff --git a/src/archo.cpp b/src/archo.cpp
+index 571d574..a7162dc 100644
+--- a/src/archo.cpp
++++ b/src/archo.cpp
+@@ -26,7 +26,7 @@ ZArchO::ZArchO()
+ 
+ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
+ {
+-	if (NULL == pBase || uLength <= 0) {
++	if (NULL == pBase || uLength < sizeof(mach_header)) {
+ 		return false;
+ 	}
+ 
+@@ -43,13 +43,68 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
+ 	m_bBigEndian = (MH_CIGAM == m_pHeader->magic || MH_CIGAM_64 == m_pHeader->magic) ? true : false;
+ 	m_uHeaderSize = m_b64Bit ? sizeof(mach_header_64) : sizeof(mach_header);
+ 
++	// Every later walk over the load commands (signing, inject, list, change,
++	// remove) trusts ncmds/cmdsize, so a malformed binary is rejected here,
++	// before any of them can read or write out of bounds.
++	if ((uint64_t)uLength < (uint64_t)m_uHeaderSize) {
++		m_pHeader = NULL;
++		return false;
++	}
++	const uint64_t uCmdsEnd = (uint64_t)m_uHeaderSize + (uint64_t)BO(m_pHeader->sizeofcmds);
++	if (uCmdsEnd > (uint64_t)uLength) {
++		ZLog::Error(">>> Invalid Mach-O: load commands exceed file size!\n");
++		m_pHeader = NULL;
++		return false;
++	}
++
+ 	uint8_t* pLoadCommand = m_pBase + m_uHeaderSize;
+ 	for (uint32_t i = 0; i < BO(m_pHeader->ncmds); i++) {
++		const uint64_t uCmdOffset = (uint64_t)(pLoadCommand - m_pBase);
++		if (uCmdOffset + sizeof(load_command) > uCmdsEnd) {
++			ZLog::Error(">>> Invalid Mach-O: load command out of bounds!\n");
++			m_pHeader = NULL;
++			return false;
++		}
+ 		load_command* plc = (load_command*)pLoadCommand;
++		const uint32_t uCmdSize = BO(plc->cmdsize);
++		if (uCmdSize < sizeof(load_command) || uCmdOffset + uCmdSize > uCmdsEnd) {
++			ZLog::Error(">>> Invalid Mach-O: bad load command size!\n");
++			m_pHeader = NULL;
++			return false;
++		}
+ 		switch (BO(plc->cmd)) {
++		case LC_LOAD_DYLIB:
++		case LC_LOAD_WEAK_DYLIB:
++		case LC_REEXPORT_DYLIB:
++		case LC_LAZY_LOAD_DYLIB:
++		case LC_LOAD_UPWARD_DYLIB:
++		case LC_ID_DYLIB:
++		{
++			// The name is read with strcmp/strlen by later passes: it must
++			// start inside the command and be terminated inside it.
++			if (uCmdSize < sizeof(dylib_command)) {
++				m_pHeader = NULL;
++				return false;
++			}
++			dylib_command* dlc = (dylib_command*)pLoadCommand;
++			uint32_t uNameOffset = BO(dlc->dylib.name.offset);
++			if (uNameOffset < sizeof(dylib_command) || uNameOffset >= uCmdSize ||
++				NULL == memchr(pLoadCommand + uNameOffset, 0, uCmdSize - uNameOffset)) {
++				ZLog::Error(">>> Invalid Mach-O: malformed dylib command!\n");
++				m_pHeader = NULL;
++				return false;
++			}
++		}
++		break;
+ 		case LC_SEGMENT:
+ 		{
+ 			segment_command* seglc = (segment_command*)pLoadCommand;
++			if (uCmdSize < sizeof(segment_command) ||
++				(uint64_t)sizeof(segment_command) + (uint64_t)BO(seglc->nsects) * sizeof(section) > uCmdSize) {
++				ZLog::Error(">>> Invalid Mach-O: malformed segment command!\n");
++				m_pHeader = NULL;
++				return false;
++			}
+ 			if (0 == strcmp("__TEXT", seglc->segname)) {
+ 				s_uExecSegLimit = seglc->vmsize;
+ 				for (uint32_t j = 0; j < BO(seglc->nsects); j++) {
+@@ -59,7 +114,9 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
+ 							m_uLoadCommandsFreeSpace = BO(sect->offset) - BO(m_pHeader->sizeofcmds) - m_uHeaderSize;
+ 						}
+ 					} else if (0 == strcmp("__info_plist", sect->sectname)) {
+-						m_strInfoPlist.append((const char*)m_pBase + BO(sect->offset), BO(sect->size));
++						if ((uint64_t)BO(sect->offset) + (uint64_t)BO(sect->size) <= (uint64_t)uLength) {
++							m_strInfoPlist.append((const char*)m_pBase + BO(sect->offset), BO(sect->size));
++						}
+ 					}
+ 				}
+ 			} else if (0 == strcmp("__LINKEDIT", seglc->segname)) {
+@@ -70,6 +127,12 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
+ 		case LC_SEGMENT_64:
+ 		{
+ 			segment_command_64* seglc = (segment_command_64*)pLoadCommand;
++			if (uCmdSize < sizeof(segment_command_64) ||
++				(uint64_t)sizeof(segment_command_64) + (uint64_t)BO(seglc->nsects) * sizeof(section_64) > uCmdSize) {
++				ZLog::Error(">>> Invalid Mach-O: malformed segment command!\n");
++				m_pHeader = NULL;
++				return false;
++			}
+ 			if (0 == strcmp("__TEXT", seglc->segname)) {
+ 				s_uExecSegLimit = seglc->vmsize;
+ 				for (uint32_t j = 0; j < BO(seglc->nsects); j++) {
+@@ -79,7 +142,9 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
+ 							m_uLoadCommandsFreeSpace = BO(sect->offset) - BO(m_pHeader->sizeofcmds) - m_uHeaderSize;
+ 						}
+ 					} else if (0 == strcmp("__info_plist", sect->sectname)) {
+-						m_strInfoPlist.append((const char*)m_pBase + BO(sect->offset), BO((uint32_t)sect->size));
++						if ((uint64_t)BO(sect->offset) + (uint64_t)BO((uint32_t)sect->size) <= (uint64_t)uLength) {
++							m_strInfoPlist.append((const char*)m_pBase + BO(sect->offset), BO((uint32_t)sect->size));
++						}
+ 					}
+ 				}
+ 			} else if (0 == strcmp("__LINKEDIT", seglc->segname)) {
+@@ -90,6 +155,10 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
+ 		case LC_ENCRYPTION_INFO:
+ 		case LC_ENCRYPTION_INFO_64:
+ 		{
++			if (uCmdSize < sizeof(encryption_info_command)) {
++				m_pHeader = NULL;
++				return false;
++			}
+ 			encryption_info_command* crypt_cmd = (encryption_info_command*)pLoadCommand;
+ 			if (BO(crypt_cmd->cryptid) >= 1) {
+ 				m_bEncrypted = true;
+@@ -99,15 +168,30 @@ bool ZArchO::Init(uint8_t* pBase, uint32_t uLength)
+ 		case LC_CODE_SIGNATURE:
+ 		{
+ 			codesignature_command* pcslc = (codesignature_command*)pLoadCommand;
++			if (uCmdSize < sizeof(codesignature_command) ||
++				(uint64_t)BO(pcslc->dataoff) > (uint64_t)uLength) {
++				ZLog::Error(">>> Invalid Mach-O: code signature out of bounds!\n");
++				m_pHeader = NULL;
++				return false;
++			}
+ 			m_pCodeSignSegment = pLoadCommand;
+ 			m_uCodeLength = BO(pcslc->dataoff);
+ 			m_pSignBase = m_pBase + m_uCodeLength;
+-			m_uSignLength = ZSign::GetCodeSignatureLength(m_pSignBase);
++			// The SuperBlob header (magic + length) must be readable, and the
++			// length it claims is clamped to what the file actually holds.
++			if ((uint64_t)m_uCodeLength + 8 <= (uint64_t)uLength) {
++				m_uSignLength = ZSign::GetCodeSignatureLength(m_pSignBase);
++				if ((uint64_t)m_uCodeLength + (uint64_t)m_uSignLength > (uint64_t)uLength) {
++					m_uSignLength = uLength - m_uCodeLength;
++				}
++			} else {
++				m_uSignLength = 0;
++			}
+ 		}
+ 		break;
+ 		}
+ 
+-		pLoadCommand += BO(plc->cmdsize);
++		pLoadCommand += uCmdSize;
+ 	}
+ 
+ 	return true;
+@@ -675,6 +759,10 @@ bool ZArchO::InjectDylib(bool bWeakInject, const char* szDylibFile)
+ 		ZLog::Error(">>> Can't find free space of LoadCommands for LC_LOAD_DYLIB or LC_LOAD_WEAK_DYLIB!\n");
+ 		return false;
+ 	}
++	if ((uint64_t)m_uHeaderSize + (uint64_t)BO(m_pHeader->sizeofcmds) + (uint64_t)uDylibCommandSize > (uint64_t)m_uLength) {
++		ZLog::Error(">>> No room in the file for a new load command!\n");
++		return false;
++	}
+ 
+ 	//add
+ 	dylib_command* dlc = (dylib_command*)(m_pBase + m_uHeaderSize + BO(m_pHeader->sizeofcmds));
+diff --git a/src/macho.cpp b/src/macho.cpp
+index 0fb8c49..7a001e5 100644
+--- a/src/macho.cpp
++++ b/src/macho.cpp
+@@ -63,15 +63,33 @@ bool ZMachO::OpenFile(const char* szPath)
+ 
+ 	m_sSize = 0;
+ 	m_pBase = (uint8_t*)ZFile::MapFile(szPath, 0, 0, &m_sSize, false);
++	if (NULL != m_pBase && m_sSize < sizeof(uint32_t)) {
++		ZLog::ErrorV(">>> Invalid mach-o file (too small)!\n");
++		return false;
++	}
+ 	if (NULL != m_pBase) {
+ 		uint32_t magic = *((uint32_t*)m_pBase);
+ 		if (FAT_CIGAM == magic || FAT_MAGIC == magic) {
++			if (m_sSize < sizeof(fat_header)) {
++				ZLog::ErrorV(">>> Invalid fat mach-o file (truncated header)!\n");
++				return false;
++			}
+ 			fat_header* pFatHeader = (fat_header*)m_pBase;
+-			int nFatArch = (FAT_MAGIC == magic) ? pFatHeader->nfat_arch : LE(pFatHeader->nfat_arch);
+-			for (int i = 0; i < nFatArch; i++) {
++			uint32_t nFatArch = (FAT_MAGIC == magic) ? pFatHeader->nfat_arch : LE(pFatHeader->nfat_arch);
++			if (nFatArch > 64 ||
++				(uint64_t)sizeof(fat_header) + (uint64_t)nFatArch * sizeof(fat_arch) > (uint64_t)m_sSize) {
++				ZLog::ErrorV(">>> Invalid fat mach-o file (arch table)!\n");
++				return false;
++			}
++			for (uint32_t i = 0; i < nFatArch; i++) {
+ 				fat_arch* pFatArch = (fat_arch*)(m_pBase + sizeof(fat_header) + sizeof(fat_arch) * i);
+-				uint8_t* pArchBase = m_pBase + ((FAT_MAGIC == magic) ? pFatArch->offset : LE(pFatArch->offset));
++				uint32_t uArchOffset = (FAT_MAGIC == magic) ? pFatArch->offset : LE(pFatArch->offset);
+ 				uint32_t uArchLength = (FAT_MAGIC == magic) ? pFatArch->size : LE(pFatArch->size);
++				if ((uint64_t)uArchOffset + (uint64_t)uArchLength > (uint64_t)m_sSize) {
++					ZLog::ErrorV(">>> Invalid arch slice bounds in fat mach-o file!\n");
++					return false;
++				}
++				uint8_t* pArchBase = m_pBase + uArchOffset;
+ 				if (!NewArchO(pArchBase, uArchLength)) {
+ 					ZLog::ErrorV(">>> Invalid arch file in fat mach-o file!\n");
+ 					return false;
 diff --git a/src/openssl.cpp b/src/openssl.cpp
 index bdba622..d8d0148 100644
 --- a/src/openssl.cpp

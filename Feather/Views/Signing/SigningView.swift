@@ -337,6 +337,19 @@ extension SigningView {
 			return
 		}
 
+		// Mutual exclusion with the automatic queue: the same app must not be
+		// signed twice at once, and the queue must not retire this source while
+		// it is being copied here.
+		let manualUUID = app.uuid
+		if let manualUUID, !AutoSignManager.shared.beginManualSigning(manualUUID) {
+			UIAlertController.showAlertWithOk(
+				title: .localized("Signing"),
+				message: .localized("This app is already being signed in the background. Try again when it has finished."),
+				isCancel: true
+			)
+			return
+		}
+
 		let generator = UIImpactFeedbackGenerator(style: .light)
 		generator.impactOccurred()
 		_isSigning = true
@@ -347,6 +360,9 @@ extension SigningView {
 			icon: appIcon,
 			certificate: _selectedCert(),
 			onSigned: { error, signedUUID in
+			if let manualUUID {
+				AutoSignManager.shared.endManualSigning(manualUUID)
+			}
 			if let error {
 				let ok = UIAlertAction(title: .localized("Dismiss"), style: .cancel) { _ in
 					dismiss()

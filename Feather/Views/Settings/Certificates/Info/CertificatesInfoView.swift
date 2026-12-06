@@ -36,7 +36,19 @@ struct CertificatesInfoView: View {
 				
 				Section {
 					Button(.localized("Open in Files"), systemImage: "folder") {
-						UIApplication.open(Storage.shared.getUuidDirectory(for: cert)!.toSharedDocumentsURL()!)
+						// The row can be deleted while this sheet is open (auto-sign
+						// retirement, cleanup on foreground), leaving no uuid.
+						guard
+							let directory = Storage.shared.getUuidDirectory(for: cert),
+							let shared = directory.toSharedDocumentsURL()
+						else {
+							UIAlertController.showAlertWithOk(
+								title: .localized("Error"),
+								message: .localized("This item no longer exists. It may have been removed.")
+							)
+							return
+						}
+						UIApplication.open(shared)
 					}
 				}
 			}

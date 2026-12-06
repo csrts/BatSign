@@ -43,6 +43,12 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	func copy() async throws {
+		// Nothing is moved into the Library while it cannot keep a row for it
+		// (store not loaded yet, or the in-memory fallback): the files would
+		// outlive the session's record and become orphans in `Unsigned/`.
+		guard Storage.shared.canPersistImports else {
+			throw ImportedFileHandlerError.libraryUnavailable
+		}
 		try _fileManager.createDirectoryIfNeeded(at: _uniqueWorkDir)
 		
 		let destinationURL = _uniqueWorkDir.appendingPathComponent(_ipa.lastPathComponent)
@@ -54,13 +60,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	func extract() async throws {
-		if _ipa.pathExtension == "ipa" {
-			Zip.addCustomFileExtension("ipa")
-		}
-		if _ipa.pathExtension == "tipa" {
-			Zip.addCustomFileExtension("tipa")
-		}
-		
+		// `ipa`/`tipa` are registered with Zip once, at launch (AppDelegate).
 		let download = self._download
 		
 		try await withCheckedThrowingContinuation { continuation in
@@ -575,6 +575,7 @@ private enum ImportedFileHandlerError: Error, LocalizedError {
 	case appNotFound
 	case unsafeArchiveEntry(String)
 	case unreadablePackage(String)
+	case libraryUnavailable
 
 	/// What the user is told when a package they asked for cannot be opened.
 	/// These sentences are the whole of it: the download failed, this is why, and
@@ -589,6 +590,8 @@ private enum ImportedFileHandlerError: Error, LocalizedError {
 			String(localized: "The package tries to write outside its own folder (\(entry)), so it was refused.")
 		case .unreadablePackage(let name):
 			String(localized: "‘\(name)’ could not be opened — the file is not a valid app package.")
+		case .libraryUnavailable:
+			String(localized: "The Library is not available right now. Unlock your device, open BatSign and try again.")
 		}
 	}
 }

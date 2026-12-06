@@ -25351,6 +25351,91 @@
           }
         }
       }
+    },
+    "This item no longer exists. It may have been removed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This item no longer exists. It may have been removed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该项目已不存在，可能已被移除。"
+          }
+        }
+      }
+    },
+    "This app is already being signed in the background. Try again when it has finished.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This app is already being signed in the background. Try again when it has finished."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 App 正在后台签名，请在完成后再试。"
+          }
+        }
+      }
+    },
+    "%@ could not be injected into the app.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ could not be injected into the app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将 %@ 注入到 App 中。"
+          }
+        }
+      }
+    },
+    "The load path in %@ could not be rewritten.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The load path in %@ could not be rewritten."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法改写 %@ 中的加载路径。"
+          }
+        }
+      }
+    },
+    "The Library is not available right now. Unlock your device, open BatSign and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Library is not available right now. Unlock your device, open BatSign and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资源库暂时不可用。请解锁设备并打开 BatSign 后重试。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
