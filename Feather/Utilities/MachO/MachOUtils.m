@@ -49,6 +49,22 @@ static inline BOOL RangeInFile(uint64_t offset, uint64_t length, size_t fileSize
 /// https://github.com/LiveContainer/LiveContainer/commit/3a029b6bb36c11cc05784a8840d41c7e46af1540
 /// this is licensed under Apache-2.0, bundled when compiled.
 NSString *LCPatchMachOFixupARM64eSlice(const char *path) {
+	// Cheap pre-check: only fat binaries are ever patched, so everything else
+	// (the vast majority of dylibs) is answered from 4 bytes, without mapping
+	// the whole file read/write and syncing it back.
+	{
+		int probe = open(path, O_RDONLY);
+		if (probe < 0) {
+			return [NSString stringWithFormat:@"Failed to open %s: %s", path, strerror(errno)];
+		}
+		uint32_t probeMagic = 0;
+		ssize_t got = pread(probe, &probeMagic, sizeof(probeMagic), 0);
+		close(probe);
+		if (got != (ssize_t)sizeof(probeMagic) || probeMagic != FAT_CIGAM) {
+			return nil;
+		}
+	}
+
 	size_t size = 0;
 	int fd = -1;
 	NSString *error = nil;

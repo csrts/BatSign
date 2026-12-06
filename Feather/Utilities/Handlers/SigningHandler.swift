@@ -20,6 +20,11 @@ final class SigningHandler: NSObject {
 	private let _target: SigningTarget
 	private var _options: Options
 	private let _uniqueWorkDir: URL
+	/// One walk of the copied bundle, taken at the start of `modify()` and
+	/// shared by the steps that only need its *original* layout (plugin id
+	/// rewrites, `_CodeSignature` removal) — each used to walk the whole tree
+	/// again. The arm64e fixup still walks afresh: it must see injected files.
+	private var _bundleSnapshot: [String]?
 	// the options struct is not gonna decode these so
 	// we're just going to do this. If appicon is not
 	// specified, we're not going to modify the app
@@ -112,6 +117,7 @@ final class SigningHandler: NSObject {
 		}
 
 		onStage?(.modifying)
+		_bundleSnapshot = _listFiles(at: movedAppPath)
 		
 		// `NSDictionary(contentsOf:)` is failable — it returns nil for a plist that
 		// is missing, empty, binary or simply not a plist — and this used to be
@@ -196,8 +202,6 @@ final class SigningHandler: NSObject {
 			_target.certificate != nil
 		{
 			try await handler.sign()
-//		} else if _options.signingOption == .adhoc {
-//			try await handler.adhocSign()
 		} else if _options.signingOption == .onlyModify {
 			//
 		} else {
@@ -404,7 +408,7 @@ extension SigningHandler {
 		new newIdentifier: String,
 		for app: URL
 	) async throws {
-		let pluginBundles = _enumerateFiles(at: app) {
+		let pluginBundles = _snapshotFiles(at: app) {
 			$0.hasSuffix(".app") || $0.hasSuffix(".appex")
 		}
 		
@@ -525,7 +529,7 @@ extension SigningHandler {
 	/// lacks the profile's prefix (one that never contained the main app's ID)
 	/// gets it prepended, so zsign is never handed an ID the profile rejects.
 	private func _prefixPluginIdentifiers(with prefix: String, for app: URL) async throws {
-		let pluginBundles = _enumerateFiles(at: app) {
+		let pluginBundles = _snapshotFiles(at: app) {
 			$0.hasSuffix(".app") || $0.hasSuffix(".appex")
 		}
 
@@ -602,7 +606,7 @@ extension SigningHandler {
 	}
 	
 	private func _locateCodeSignatureDirectories(for app: URL) async throws -> [URL] {
-		_enumerateFiles(at: app) { $0.hasSuffix("_CodeSignature") }
+		_snapshotFiles(at: app) { $0.hasSuffix("_CodeSignature") }
 	}
 	
 	private func _locateMachosAndFixupArm64eSlice(for app: URL) async throws {
@@ -631,6 +635,27 @@ extension SigningHandler {
 				Logger.signing.warning("[\(self._uuid)] arm64e fixup skipped \(target.lastPathComponent): \(message)")
 			}
 		}
+	}
+	
+	/// Every relative path under `base`, in one walk.
+	private func _listFiles(at base: URL) -> [String] {
+		guard let fileEnum = _fileManager.enumerator(atPath: base.path) else {
+			return []
+		}
+		var results: [String] = []
+		while let file = fileEnum.nextObject() as? String {
+			results.append(file)
+		}
+		return results
+	}
+
+	/// `_enumerateFiles` over the snapshot taken at the start of `modify()`
+	/// (falls back to a fresh walk when there is none, or for another base).
+	private func _snapshotFiles(at base: URL, where predicate: (String) -> Bool) -> [URL] {
+		guard let snapshot = _bundleSnapshot, base == _movedAppPath else {
+			return _enumerateFiles(at: base, where: predicate)
+		}
+		return snapshot.filter(predicate).map { base.appendingPathComponent($0) }
 	}
 	
 	private func _enumerateFiles(at base: URL, where predicate: (String) -> Bool) -> [URL] {

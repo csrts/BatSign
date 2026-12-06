@@ -1179,7 +1179,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 		Zip.addCustomFileExtension("tipa")
 		_createPipeline()
 		_createDocumentsDirectories()
-		ResetView.clearWorkCache()
+		ResetView.clearWorkCacheInBackground()
 		_addDefaultCertificates()
 		_removeBundledSource()
 
@@ -1280,7 +1280,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 			// full-width renders, and evicting the first shot to make room for the
 			// eighth is what makes a row of cards reload itself while the user is
 			// looking at it.
-			imageCache.costLimit = 260 * 1024 * 1024
+			//
+			// Capped by device memory, though: 260 MB of decoded images on a
+			// 2–3 GB device, on top of a signing pass, is what got the app
+			// jetsammed. 1/16 of RAM (min 64 MB) up to the old 260 MB; Nuke's
+			// ImageCache already empties itself on a memory warning.
+			let byRAM = Int(min(ProcessInfo.processInfo.physicalMemory / 16, UInt64(Int.max)))
+			imageCache.costLimit = min(260 * 1024 * 1024, max(64 * 1024 * 1024, byRAM))
 			$0.dataCache = dataCache
 			$0.imageCache = imageCache
 			$0.dataLoader = dataLoader

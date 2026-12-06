@@ -471,9 +471,7 @@ final class AutoSignManager: ObservableObject {
 		// no say in work somebody asked for. Same rule as a clone.
 		guard force || isAutoSignEnabled else { return false }
 
-		let request: NSFetchRequest<Imported> = Imported.fetchRequest()
-		request.predicate = NSPredicate(format: "uuid == %@", uuid)
-		guard let app = (try? Storage.shared.context.fetch(request))?.first else { return false }
+		guard let app = Storage.shared.fetchImported(uuid: uuid) else { return false }
 
 		return enqueue(app: app, reason: reason, force: force, batch: batch)
 	}
@@ -1915,26 +1913,11 @@ final class AutoSignManager: ObservableObject {
 	// MARK: - Fetch helpers
 
 	private func _resolveApp(uuid: String) -> (any AppInfoPresentable)? {
-		let signedRequest: NSFetchRequest<Signed> = Signed.fetchRequest()
-		signedRequest.predicate = NSPredicate(format: "uuid == %@", uuid)
-		if let signed = (try? Storage.shared.context.fetch(signedRequest))?.first {
-			return signed
-		}
-
-		let importedRequest: NSFetchRequest<Imported> = Imported.fetchRequest()
-		importedRequest.predicate = NSPredicate(format: "uuid == %@", uuid)
-		if let imported = (try? Storage.shared.context.fetch(importedRequest))?.first {
-			return imported
-		}
-
-		return nil
+		Storage.shared.fetchApp(uuid: uuid)
 	}
 
 	private func _signedApp(uuid: String) -> Signed? {
-		let request: NSFetchRequest<Signed> = Signed.fetchRequest()
-		request.predicate = NSPredicate(format: "uuid == %@", uuid)
-		request.fetchLimit = 1
-		return (try? Storage.shared.context.fetch(request))?.first
+		Storage.shared.fetchSigned(uuid: uuid)
 	}
 
 	private func _signedApps() -> [Signed] {

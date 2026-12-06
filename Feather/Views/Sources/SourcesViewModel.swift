@@ -59,7 +59,12 @@ final class SourcesViewModel: ObservableObject {
 	) async {
 		
 		let previouslyFetched = self.sources
-		self.sources = [:]
+		// Built locally and published once per batch. Clearing `sources` up
+		// front and writing it source by source made the list flash empty and
+		// sent one objectWillChange per source; sources not reached yet keep
+		// their previous repository until their batch replaces it, and the
+		// final value is the same as before.
+		var assembled: [AltSource: ASRepository] = [:]
 		
 		// The fetches run off the main actor and the sources are viewContext
 		// objects, so each one is reduced to the value the fetch needs — its url —
@@ -103,12 +108,23 @@ final class SourcesViewModel: ObservableObject {
 			for (source, url) in batch {
 				guard let repo = batchResults[url] else {
 					if let previous = previouslyFetched[source] {
-						self.sources[source] = previous
+						assembled[source] = previous
 					}
 					continue
 				}
-				self.sources[source] = repo
+				assembled[source] = repo
 			}
+
+			var published = assembled
+			for (source, _) in sourcesArray[endIndex...] {
+				if let previous = previouslyFetched[source] {
+					published[source] = previous
+				}
+			}
+			self.sources = published
+		}
+		if sourcesArray.isEmpty {
+			self.sources = [:]
 		}
 	}
 }

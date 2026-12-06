@@ -299,6 +299,61 @@ index 935995d..e4d5c4a 100644
  
  public:
  	bool Init(const string& strCertFile, 
+diff --git a/src/openssl_tools.mm b/src/openssl_tools.mm
+index 665cecf..f15080f 100644
+--- a/src/openssl_tools.mm
++++ b/src/openssl_tools.mm
+@@ -31,7 +31,11 @@ bool p12_password_check(NSString *file, NSString *pass) {
+ 		return false;
+ 	}
+ 	
+-	OSSL_PROVIDER_load(NULL, "legacy");
++	// Loaded once per process; every call used to take another reference.
++	static dispatch_once_t legacyOnce;
++	dispatch_once(&legacyOnce, ^{
++		OSSL_PROVIDER_load(NULL, "legacy");
++	});
+ 	
+ 	PKCS12 *p12 = d2i_PKCS12_bio(bio, NULL);
+ 	BIO_free(bio);
+@@ -41,16 +45,10 @@ bool p12_password_check(NSString *file, NSString *pass) {
+ 		return false;
+ 	}
+ 	
+-	if( PKCS12_verify_mac(p12, NULL, 0) ) {
+-		return true;
+-	} else if( PKCS12_verify_mac(p12, strPass.c_str(), -1) ) {
+-		return true;
+-	} else {
+-		return false;
+-	}
+-	
++	// The PKCS12 used to leak on every path (the free sat after the returns).
++	bool ok = PKCS12_verify_mac(p12, NULL, 0) || PKCS12_verify_mac(p12, strPass.c_str(), -1);
+ 	PKCS12_free(p12);
+-	return false;
++	return ok;
+ }
+ 
+ // This is fucking bullshit IMO.
+@@ -67,8 +65,15 @@ void password_check_fix_WHAT_THE_FUCK(NSString *path) {
+ 	ZFile::ReadFile(strProvisionFile.c_str(), strProvisionData);
+ 	
+ 	BIO *in = BIO_new(BIO_s_mem());
+-	OPENSSL_assert((size_t)BIO_write(in, strProvisionData.data(), (int)strProvisionData.size()) == strProvisionData.size());
+-	d2i_CMS_bio(in, NULL);
++	if (!in) return;
++	// OPENSSL_assert aborted the process on a short write; the BIO and the
++	// parsed CMS were also leaked on every call. The parse is still made (its
++	// side effect is what this workaround relies on), then both are freed.
++	if ((size_t)BIO_write(in, strProvisionData.data(), (int)strProvisionData.size()) == strProvisionData.size()) {
++		CMS_ContentInfo *cms = d2i_CMS_bio(in, NULL);
++		if (cms) CMS_ContentInfo_free(cms);
++	}
++	BIO_free(in);
+ }
+ 
+ void password_check_fix_WHAT_THE_FUCK_free(NSString *path) {
 diff --git a/src/zsign.mm b/src/zsign.mm
 index 36d1cb3..24c0440 100644
 --- a/src/zsign.mm

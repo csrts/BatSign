@@ -64,6 +64,7 @@ final class ArchiveHandler: NSObject {
 				throw SigningFileHandlerError.appNotFound
 			}
 			
+			let throttle = ProgressThrottle(interval: 0.25, delta: 0.01)
 			let zipUrl = self._uniqueWorkDir.appendingPathComponent("Archive.zip")
 			let ipaUrl = self._uniqueWorkDir.appendingPathComponent("Archive.ipa")
 			
@@ -73,6 +74,7 @@ final class ArchiveHandler: NSObject {
 				password: nil,
 				compression: ArchiveHandler.compression(),
 				progress: { progress in
+					guard throttle.shouldEmit(progress) else { return }
 					Task { @MainActor in
 						self.viewModel.packageProgress = progress
 					}

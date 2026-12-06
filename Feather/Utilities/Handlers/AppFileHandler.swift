@@ -77,7 +77,9 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 						overwrite: true,
 						password: nil,
 						progress: { progress in
-							if let download = download {
+							// One hop per 1% / 250 ms instead of one per entry: an
+							// IPA with 10k files was 10k main-thread redraws.
+							if let download = download, download.unpackThrottle.shouldEmit(progress) {
 								DispatchQueue.main.async {
 									download.unpackageProgress = progress
 									DownloadManager.shared.progressDidMove()

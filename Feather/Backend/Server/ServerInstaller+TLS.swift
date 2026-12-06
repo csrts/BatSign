@@ -65,7 +65,10 @@ extension ServerInstaller {
 	}()
 	
 	func setupApp(port: Int) throws -> Application {
-		let app = Application(Self.env)
+		// The process-wide event loop group: no per-install thread pool is
+		// created, and shutting the Application down never has to tear one
+		// down (which is what made a synchronous shutdown dangerous).
+		let app = Application(Self.env, .shared(MultiThreadedEventLoopGroup.singleton))
 		app.threadPool = .init(numberOfThreads: 1)
 
 		// Preserve the existing local installation behavior: use TLS when a

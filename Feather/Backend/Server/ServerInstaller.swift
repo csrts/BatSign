@@ -51,12 +51,16 @@ class ServerInstaller: Identifiable, ObservableObject {
 	private(set) var cachedIconSmallData = Data()
 	private(set) var cachedIconLargeData = Data()
 
-	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) {
+	/// - Parameter startServer: false for the routes that never talk to the
+	///   local server (sharing, the pairing-tunnel installer): nothing is bound
+	///   and no event loops are spun up for them.
+	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel, startServer: Bool = true) {
 		self.app = app
 		self.viewModel = viewModel
 		self.manifestName = app.name ?? ""
 		self.manifestIdentifier = app.identifier ?? ""
 		self.manifestVersion = app.version ?? ""
+		guard startServer else { return }
 		_setup()
 		_buildCaches()
 		_configureRoutes()

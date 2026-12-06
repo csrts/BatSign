@@ -38,7 +38,11 @@ struct InstallPreviewView: View {
 		// initialiser: the port can still be held by the install that just
 		// finished, and the app was taken down as the sheet opened. The
 		// initialiser no longer throws; a failure is a message on the sheet.
-		self._installer = StateObject(wrappedValue: ServerInstaller(app: app, viewModel: viewModel))
+		//
+		// Only the local-server install method uses the server; sharing and the
+		// pairing tunnel never do, so it is not started for them.
+		let needsServer = !isSharing && UserDefaults.standard.integer(forKey: "Feather.installationMethod") == 0
+		self._installer = StateObject(wrappedValue: ServerInstaller(app: app, viewModel: viewModel, startServer: needsServer))
 	}
 	
 	// MARK: Body
