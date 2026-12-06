@@ -719,25 +719,32 @@ struct FeatherApp: App {
 			case "download":
 				LiveStatus.update(
 					phase: .downloading, appName: "Clarity", progress: 0.42,
-					detail: "17 MB of 40 MB", queued: 1, appID: appID, mode: mode
+					queued: 1, appID: appID, mode: mode,
+					bytesDone: 17_000_000, bytesTotal: 40_000_000, bytesPerSecond: 3_100_000
 				)
 			case "unpack":
 				LiveStatus.update(
-					phase: .unpacking, appName: "Clarity", progress: 0,
-					detail: "Unpacking the app", queued: 1, progressKnown: false,
+					phase: .unpacking, appName: "Clarity", progress: 0.35,
+					queued: 1, progressKnown: true,
 					force: true, appID: appID, mode: mode
 				)
 			case "sign":
 				LiveStatus.update(
 					phase: .signing, appName: "Clarity", progress: 0,
-					detail: "Signing and installing", queued: 1, progressKnown: false,
-					force: true, appID: bundleID, mode: mode
+					queued: 1, progressKnown: false,
+					force: true, appID: bundleID, mode: mode,
+					stage: SigningHandler.Stage.sealing.rawValue,
+					stageIndex: SigningHandler.Stage.sealing.index,
+					stageCount: SigningHandler.Stage.sealing.count
 				)
 			case "update":
 				LiveStatus.update(
 					phase: .updating, appName: "Clarity", progress: 0,
-					detail: "Updating to 2.1.0", queued: 1, progressKnown: false,
-					force: true, appID: bundleID, mode: mode
+					queued: 1, progressKnown: false,
+					force: true, appID: bundleID, mode: mode,
+					stage: SigningHandler.Stage.modifying.rawValue,
+					stageIndex: SigningHandler.Stage.modifying.index,
+					stageCount: SigningHandler.Stage.modifying.count
 				)
 			case "install":
 				LiveStatus.update(
@@ -910,10 +917,12 @@ struct FeatherApp: App {
 					phase: .downloading,
 					appName: "Clarity",
 					progress: Double(step) / 20.0,
-					detail: "\(step * 2) MB of 40 MB",
 					queued: 2,
 					appID: "com.example.clarity.https://example.com/Clarity.ipa",
-					mode: CompressionMode.stored.label
+					mode: CompressionMode.stored.label,
+					bytesDone: Int64(step) * 2_000_000,
+					bytesTotal: 40_000_000,
+					bytesPerSecond: 6_600_000
 				)
 			}
 
@@ -929,6 +938,7 @@ struct FeatherApp: App {
 				appName: "Clarity",
 				progress: 0,
 				detail: "Signing and installing",
+				progressKnown: false,
 				force: true,
 				appID: "com.example.clarity",
 				mode: CompressionMode.stored.label
@@ -938,16 +948,12 @@ struct FeatherApp: App {
 			// Signing is the silent phase: no bytes, no callbacks, nothing for a
 			// progress update to be about. The card must therefore *settle* here.
 			//
-			// The wave used to be carried by updates, so this phase used to push a
-			// fresh phase value every 0.7 seconds to keep the light moving — which
-			// is the blink. The light is drawn inside the card now, and what the
-			// app must do during a silent phase is nothing at all: two and a half
-			// seconds is five of the old beats, so an unchanged number here is a
-			// real answer rather than a race.
-			let first = _wave()
+			// The motion of a silent phase is the widget's own elapsed timer, so
+			// the app pushes nothing here: the phase clock must stay where it was.
+			let first = _phaseClock()
 			try? await Task.sleep(nanoseconds: 2_400_000_000)
-			let second = _wave()
-			_report("while signing — wave \(first) then \(second), steady=\(first == second)")
+			let second = _phaseClock()
+			_report("while signing — phase clock \(first) then \(second), steady=\(first == second)")
 
 			LiveStatus.update(
 				phase: .installing,
@@ -988,14 +994,15 @@ struct FeatherApp: App {
 		}
 	}
 
-	/// Where the wave is on the card that is up, for the demo's own checks.
+	/// When the phase on the card that is up began, for the demo's own checks:
+	/// a silent phase must not be re-pushed with a new clock.
 	@MainActor
-	private func _wave() -> String {
+	private func _phaseClock() -> String {
 		guard #available(iOS 16.2, *) else { return "-" }
-		guard let wave = Activity<DownloadActivityAttributes>.activities.first?.content.state.wave else {
+		guard let started = Activity<DownloadActivityAttributes>.activities.first?.content.state.phaseStartedAt else {
 			return "none"
 		}
-		return String(format: "%.3f", wave)
+		return String(format: "%.3f", started.timeIntervalSinceReferenceDate)
 	}
 
 	/// One line per step: how many cards are up and what the newest one says.

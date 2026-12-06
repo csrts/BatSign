@@ -25,17 +25,23 @@
 //    which is pushed the moment the previous push returns, so the card is never
 //    behind by more than one frame.
 //
-//  * The card moves while the work does. A live activity cannot loop an
-//    animation, so the wave that travels round the island's edge is carried in
-//    the state and re-sent as the app has news — once a second while bytes are
-//    moving, and on a slow beat while the phase is silent, so a signing stretch
-//    drifts rather than standing still. It stops when the work stops, which is
-//    the only honest behaviour for a highlight that means "still going".
+//  * Near real time, inside the budget. Progress ticks go out at most once a
+//    second (a flat gap — it does not widen as a job ages) and only when the
+//    fraction moved by half a percent or the shown byte count changed. A phase
+//    change, a stage change, an error, a result, a new card and the first
+//    measured value bypass the gap.
+//
+//  * The card moves on its own. Silent phases carry `phaseStartedAt`, which
+//    the widget renders with `Text(timerInterval:)` — a timer the system ticks
+//    with no push at all — and signing carries its stage index for a stepped
+//    bar. There is no decorative "wave" any more: Live Activities ignore (16)
+//    or cap (17+) custom animations, so it never animated anyway.
 //
 //  * Nothing sits in the island pretending to be live. Every state is stamped
-//    with a stale date a minute out, so a card whose app died stops claiming to
-//    be moving; anything left over from a previous run is ended on launch *and*
-//    on every return to the foreground.
+//    with a stale date, so a card whose app died stops claiming to be moving;
+//    anything left over from a previous run is ended on launch *and* on every
+//    return to the foreground. While a phase has no fraction, a keep-alive
+//    re-stamps it every 45 s so a long signing stretch never goes stale.
 //
 //  * The card goes when the work does. A result is held for as long as it takes
 //    to read and no longer, and the hold is enforced by a task that is
@@ -157,131 +163,49 @@ final class LiveActivityController {
 	/// neither going to change it nor free.
 	private var reviveAttemptedPhase: DownloadActivityAttributes.ContentState.Phase?
 
-	/// The beat that carries the wave, and whether the app is being kept up for
-	/// the result take-down.
-	private var beat: Task<Void, Never>?
+	/// The keep-alive for silent phases, and whether the app is being kept up
+	/// for the result take-down.
+	private var keepAlive: Task<Void, Never>?
 	private var isHoldingFinale = false
 
-	/// The shortest gap between two pushes. This is a *rate* limit, never a
-	/// filter: a state that arrives inside the gap waits its turn instead of
-	/// being dropped, so the island can be slow to update but can never be
-	/// wrong about where the job got to.
+	/// The gap between two progress pushes. A rate limit, never a filter: a
+	/// state that arrives inside the gap waits its turn (and is replaced by a
+	/// newer one if one comes), so the card can be up to a second behind but is
+	/// never wrong about where the job got to.
 	///
-	/// Two seconds. The first value here was a quarter second — four pushes a
-	/// second for the whole of a multi-minute transfer — and on a real device
-	/// that exhausts the budget ActivityKit holds for Live Activity content
-	/// updates. Exhausted, the system silently drops every later update: the
-	/// card freezes at whichever fraction it last rendered — reported from a
-	/// phone as "it stops at a random number like 58% or 63%" — while the
-	/// download itself finishes underneath it. The simulator does not enforce
-	/// the budget, which is why the same build measured fine there.
-	///
-	/// One push every two seconds stays far inside the budget for the whole
-	/// life of any job, and the widget's own animation carries the number
-	/// between pushes, so two seconds reads as live, not as lag. Phase changes
-	/// and results bypass the gap and always go out.
-	private let minimumGap: TimeInterval = 2.0
+	/// One flat second. The previous design widened this to 5 s after two
+	/// minutes and 15 s after ten, which is what made long jobs look frozen. A
+	/// push a second from a foreground or audio-kept app sits inside ActivityKit's
+	/// budget; the earlier budget exhaustion came from four pushes a second.
+	private let progressGap: TimeInterval = 1.0
 
-	/// The phase of the last state actually pushed, so a phase change can jump
-	/// the rate limit. Those are the moments the user is watching for.
-	private var lastPushedPhase: DownloadActivityAttributes.ContentState.Phase?
+	/// A tick that moved the fraction by less than this, with an unchanged byte
+	/// line, is not worth a push.
+	private let progressEpsilon: Double = 0.005
 
-	/// When the card's own job began — the moment the card was born, adopted
-	/// or revived. The push gap widens as a job ages, so a transfer of any
-	/// size at any speed keeps a card that moves without ever pushing enough
-	/// updates to meet the system's budget.
-	private var jobStartedAt: Date?
-
-	/// The push gap for right now, widening on long jobs.
-	///
-	/// 2 seconds for the first two minutes — the window most transfers live
-	/// in — 5 seconds out to ten minutes, and 15 seconds beyond. The widget
-	/// animates between readings, so the card reads as live at every one of
-	/// those cadences, and the widening is what makes "any ipa size, any
-	/// speed" true: a one-hour transfer pushes fewer than four hundred
-	/// readings, where a flat 2-second gap would push eighteen hundred.
-	private func currentGap() -> TimeInterval {
-		guard let started = jobStartedAt else { return 2.0 }
-		let elapsed = Date().timeIntervalSince(started)
-		if elapsed > 600 { return 15 }
-		if elapsed > 120 { return 5 }
-		return 2.0
-	}
+	/// The last state actually pushed, so the pump can tell a phase, stage,
+	/// error or first-measurement change (urgent) from a progress tick.
+	private var lastPushedState: DownloadActivityAttributes.ContentState?
 
 	/// When the last state went out, for the pump's rate limit.
 	private var lastPushedAt: Date?
 
-	/// When a real fraction was last handed over, or nil if none ever was.
-	///
-	/// The beat keeps the card fresh through a silent phase, and freshness is
-	/// what tells the system — and the widget — that the numbers on the card are
-	/// still being measured. A beat that carried the last fraction forward
-	/// therefore kept a *stopped* number alive: every step re-stamped the state,
-	/// so the card never went stale and the widget's stale handling never had a
-	/// chance to drop the figure. This is the clock that separates "the job is
-	/// still running" from "the number on it is still a reading", and it is
-	/// stamped only where a genuine measurement arrives.
-	private var lastMeasuredAt: Date?
-
-	/// How long a figure stays on the card with no fresh measurement behind it.
-	///
-	/// Longer than any healthy gap between readings — a slow or throttled link
-	/// still reports every second or two, and `LiveActivityController`'s own
-	/// cadence tops out at fifteen seconds on a long job — and short enough that
-	/// a stopped transfer's number is gone well before a user could read it as
-	/// live. A phase with no fraction of its own (signing, preparing) never sets
-	/// this, so this can only ever affect a figure that was real when it landed.
-	private static let figureLifetime: TimeInterval = 20
-
-	/// How long a state is believed for. Long enough that a normal gap between
-	/// updates cannot make a working card look stale, short enough that a card
-	/// whose app was killed stops looking live within a minute.
+	/// How long a live state is believed for. A determinate phase is re-pushed
+	/// as it moves, so a card whose app died goes stale within a minute; a
+	/// silent phase is re-stamped by the keep-alive every 45 s against a 90 s
+	/// window.
 	private let freshness: TimeInterval = 60
+	private let silentFreshness: TimeInterval = 90
 
-	/// How long a result stays up.
-	///
-	/// A success gets a beat: long enough to read "Installed" and no longer,
-	/// because the app is on the Home Screen by then and a card still sitting
-	/// there is the one thing this feature must never do. A failure gets long
-	/// enough to read why, since that is the only part of it worth waiting for.
-	///
-	/// The hold is what makes the result visible at all — ending an activity
-	/// dismisses its island representation immediately, so a result that is only
-	/// pushed at `end` is never actually seen. The `.after` policy underneath is
-	/// the backstop for the app dying mid-hold.
-	private let successHold: TimeInterval = 2.5
-	private let failureHold: TimeInterval = 5
+	/// How long a result stays up before the system dismisses it: long enough
+	/// to read "Installed", longer for a failure so the reason can be read.
+	private let successHold: TimeInterval = 4
+	private let failureHold: TimeInterval = 8
 
-	/// The wave's period: how long the light takes to go once round the card
-	/// while the numbers are moving.
-	///
-	/// Used as a *rate*, not as a seed any more — see `wavePhase`, which advances
-	/// from the last wave by however much time has passed, up to a quarter turn.
-	/// The views do the rest: each state's step is carried by the implicit
-	/// animation the light views hold, so what the eye sees is a hue drifting
-	/// rather than a hue being set.
-	private let wavePeriod: TimeInterval = 5.6
-
-	/// When the last wave was handed out, for the rate above.
-	private var lastWaveAt: Date?
-
-	/// How often a working card is re-asserted so it cannot go stale.
-	///
-	/// This is a keep-alive first and a breath second: the state it pushes is the
-	/// same job with its light advanced a quarter of a turn, so the card cannot
-	/// go stale during a silent phase and does not sit perfectly still while it
-	/// waits either. Both of those matter and they are the same push.
-	///
-	/// The cadence is the point. An earlier version pushed a changed state every
-	/// 0.7 seconds to carry the wave round the rim, and that is what made the
-	/// island blink: every Live Activity update is re-rendered and cross-faded by
-	/// the system, so a card updated three times a second pulses — and on the
-	/// compact island, where the rim is 22 pt across, the pulse is the only thing
-	/// the eye can see. Twenty-five seconds is slow enough that a cross-fade is
-	/// invisible, and with a twenty-second glide in the views (see
-	/// `BatAura.silentGlide`) slow enough that the movement in between is
-	/// continuous rather than stepped.
-	private let keepFresh: TimeInterval = 25
+	/// How often a silent (indeterminate) phase is re-asserted so it cannot go
+	/// stale. The visible motion comes from the widget's own timer, not from
+	/// this push.
+	private let keepFresh: TimeInterval = 45
 
 	/// Every push the island is handed, in the console, for measuring cadence.
 	private static let pushLog = Logger(subsystem: "app.batsign.ios", category: "livecard")
@@ -333,7 +257,6 @@ final class LiveActivityController {
 	func begin(
 		appID: String,
 		appName: String,
-		detail: String = "",
 		queued: Int = 0,
 		bundleID: String? = nil,
 		mode: String? = nil
@@ -376,26 +299,32 @@ final class LiveActivityController {
 
 		aliases.insert(appID)
 		if let bundleID, !bundleID.isEmpty { aliases.insert(bundleID) }
-		var state = DownloadActivityAttributes.ContentState(
-			phase: .downloading,
-			appName: appName,
-			progress: 0,
-			detail: detail,
-			queued: queued,
-			mode: mode
-		)
 		// Nothing has arrived yet, so there is no fraction to claim. The card
 		// says "starting" rather than 0% until a byte count says otherwise —
 		// a download whose server never declares a size would otherwise open on
 		// a percentage it can never move.
-		state.progressKnown = false
-		state.wave = wavePhase()
+		let now = Date()
+		// A card that is already this job's keeps its clocks: re-asserting the
+		// job must not restart the elapsed timer the user is watching.
+		let carried = (activity != nil && lastState?.phase.isActive == true) ? lastState : nil
+		let state = DownloadActivityAttributes.ContentState(
+			phase: .downloading,
+			appName: appName,
+			progress: 0,
+			isDeterminate: false,
+			phaseStartedAt: carried?.phase == .downloading ? (carried?.phaseStartedAt ?? now) : now,
+			jobStartedAt: carried?.jobStartedAt ?? now,
+			mode: mode,
+			queued: queued,
+			runIndex: carried?.runIndex,
+			runTotal: carried?.runTotal
+		)
 
 		if activity != nil {
 			lastState = state
 			jobIsActive = true
-			enqueue(state)
-			startBeat()
+			enqueue(state, urgent: true)
+			startKeepAlive()
 			return
 		}
 
@@ -407,7 +336,7 @@ final class LiveActivityController {
 			lastState = state
 			jobIsActive = true
 			reviveAttemptedPhase = nil
-			enqueue(state)
+			enqueue(state, urgent: true)
 			return
 		}
 
@@ -425,7 +354,7 @@ final class LiveActivityController {
 			lastState = state
 			jobIsActive = true
 			reviveAttemptedPhase = nil
-			startBeat()
+			startKeepAlive()
 		} else {
 			// A refused request (authorisation, the system's own limit, or an app
 			// that is not in the foreground) simply means no live card; the
@@ -489,7 +418,6 @@ final class LiveActivityController {
 			)
 			#endif
 			cardNeedsForeground = false
-			jobStartedAt = Date()
 			return started
 		} catch {
 			Self.pushLog.error(
@@ -530,7 +458,7 @@ final class LiveActivityController {
 		activity = requested
 		lastState = state
 		reviveAttemptedPhase = nil
-		startBeat()
+		startKeepAlive()
 		// The state the card opened on is the live one, not the one that was last
 		// pushed, so it goes out as an update: a card that opens on a phase the
 		// job has already left would sit on it until the next phase change.
@@ -553,11 +481,12 @@ final class LiveActivityController {
 		appID: String,
 		appName: String,
 		phase: DownloadActivityAttributes.ContentState.Phase,
-		detail: String = "",
 		mode: String? = nil,
 		/// How many more of the same run are behind this one, when the job is
 		/// one app of several. Nil leaves whatever the card already says.
-		queued: Int? = nil
+		queued: Int? = nil,
+		runIndex: Int? = nil,
+		runTotal: Int? = nil
 	) {
 		guard isAuthorised else { return }
 
@@ -566,17 +495,18 @@ final class LiveActivityController {
 		if let current = activity {
 			if unknownJob || isSameJob(appID, as: current) {
 				if !unknownJob { aliases.insert(appID) }
-					update(
-						phase: phase,
-						appName: appName,
-						detail: detail,
-						queued: queued,
-						force: true,
-						appID: unknownJob ? nil : appID,
-						mode: mode
-					)
-					startBeat()
-					return
+				update(
+					phase: phase,
+					appName: appName,
+					queued: queued,
+					force: true,
+					appID: unknownJob ? nil : appID,
+					mode: mode,
+					runIndex: runIndex,
+					runTotal: runTotal
+				)
+				startKeepAlive()
+				return
 			}
 			// Some other job's card. The island shows one thing at a time, and
 			// it is going to be this.
@@ -588,35 +518,46 @@ final class LiveActivityController {
 			takeDown(current)
 		}
 
-		begin(appID: appID, appName: appName, detail: detail, queued: queued ?? 0, mode: mode)
-		// No fraction is handed over, because none was measured: the zero is the
-		// card's numeric field, not a reading. Saying so is the whole difference
-		// between a bar that fills when the install reports a number and one
-		// parked at 0% for the length of a signing stretch the island cannot see
-		// into — which is what "the dynamic island is stuck at 0" was.
+		begin(appID: appID, appName: appName, queued: queued ?? 0, mode: mode)
+		// No fraction is handed over, because none was measured: the card shows
+		// the phase and its elapsed timer until a real number arrives.
 		update(
 			phase: phase,
 			appName: appName,
-			detail: detail,
 			queued: queued,
 			progressKnown: false,
 			force: true,
 			appID: unknownJob ? nil : appID,
-			mode: mode
+			mode: mode,
+			runIndex: runIndex,
+			runTotal: runTotal
 		)
 	}
 
-	/// Push new state. `force` is used for phase changes and terminal states.
+	/// Merge new facts into the card's state and hand it to the pump.
+	///
+	/// `force` sends it now. Without it a progress tick is rate limited to one
+	/// push a second and dropped entirely if it changes nothing a user could
+	/// see (< 0.5 % and the same byte line). Phase, stage, determinacy and error
+	/// changes are urgent whatever `force` says.
 	func update(
 		phase: DownloadActivityAttributes.ContentState.Phase? = nil,
 		appName: String? = nil,
 		progress: Double? = nil,
-		detail: String? = nil,
 		queued: Int? = nil,
 		progressKnown: Bool? = nil,
 		force: Bool = false,
 		appID: String? = nil,
-		mode: String? = nil
+		mode: String? = nil,
+		bytesDone: Int64? = nil,
+		bytesTotal: Int64? = nil,
+		bytesPerSecond: Double? = nil,
+		stage: String? = nil,
+		stageIndex: Int? = nil,
+		stageCount: Int? = nil,
+		runIndex: Int? = nil,
+		runTotal: Int? = nil,
+		errorMessage: String? = nil
 	) {
 		guard isAuthorised else { return }
 
@@ -624,9 +565,6 @@ final class LiveActivityController {
 		// Stale is different: the freshness date passed while nothing was pushed
 		// — a suspension, a silent phase — but the card is still on screen, and
 		// a push with a fresh date of its own is what brings it back to active.
-		// Dropping the reference on a stale card was the stranding: the card sat
-		// frozen at its last words while every later push built or reached for
-		// some other card, and no finish could ever reach it again.
 		var card = activity
 		if let current = card, current.activityState != .active, current.activityState != .stale {
 			activity = nil
@@ -644,10 +582,6 @@ final class LiveActivityController {
 		// must not paint its own name over the card that is up now.
 		if let appID, let current = card, !isSameJob(appID, as: current) {
 			#if DEBUG
-			// Every one of these is a state the card never hears. They are logged
-			// because a card that stops moving has two possible causes — the state
-			// never arrived, or it arrived under a name the card does not answer to
-			// — and this is the only place that can tell them apart.
 			Self.pushLog.notice(
 				"card: ignored a push for \(appID, privacy: .public) — the card answers to \(current.attributes.appID, privacy: .public)"
 			)
@@ -656,60 +590,79 @@ final class LiveActivityController {
 		}
 
 		let previous = lastState
+
+		// An unpacking fraction that lands after the job has moved on to signing
+		// or installing is history, not news: the unzip callback hops threads
+		// and can arrive behind the phase change. Only a forced call may move
+		// the card back to "Preparing".
+		if !force, phase == .unpacking, let current = previous?.phase,
+		   current == .signing || current == .updating || current == .installing {
+			return
+		}
+
+		let now = Date()
 		var next = previous ?? DownloadActivityAttributes.ContentState(
-			phase: .downloading,
+			phase: phase ?? .downloading,
 			appName: appName ?? "",
-			progress: 0,
-			detail: detail ?? "",
-			queued: queued ?? 0,
-			mode: mode
+			phaseStartedAt: now,
+			jobStartedAt: now,
+			mode: mode,
+			queued: queued ?? 0
 		)
 
+		let phaseChanged = phase != nil && phase != previous?.phase
 		if let phase { next.phase = phase }
+		if phaseChanged {
+			// A new phase is a new clock, and the facts that belonged to the old
+			// phase — its fraction, its bytes, its stage — go with it.
+			next.phaseStartedAt = now
+			next.isDeterminate = false
+			next.bytesDone = nil
+			next.bytesTotal = nil
+			next.bytesPerSecond = nil
+			next.stage = nil
+			next.stageIndex = nil
+			next.stageCount = nil
+		}
+		if next.phase != .failed { next.errorMessage = nil }
+
 		if let appName { next.appName = appName }
 		if let progress {
-			next.progress = min(max(progress, 0), 1)
-			// A caller that hands over a fraction means it. The flag exists for
-			// the one path that sometimes has nothing to divide by — the
-			// transfer — and every other phase is stating a real number.
-			next.progressKnown = progressKnown ?? true
-			// A figure that is a reading is stamped as one. This is the clock the
-			// beat reads to decide whether the number on the card is still a
-			// measurement or only a memory of one; see `figureLifetime`.
-			if next.progressKnown != false { lastMeasuredAt = Date() }
+			next.progress = progress.isFinite ? min(max(progress, 0), 1) : 0
+			// A caller that hands over a fraction means it, unless it says
+			// otherwise.
+			next.isDeterminate = progressKnown ?? true
 		} else if let progressKnown {
-			next.progressKnown = progressKnown
+			next.isDeterminate = progressKnown
 		}
-		// A fraction belongs to the phase that measured it, and to no other. When
-		// the job moves on without a new number — the transfer that ended at
-		// 100%, the install that has not reported one yet — the figure in hand
-		// describes work that is over, and carrying it into the next phase is a
-		// claim about work nobody has measured. Two lies came out of that: a card
-		// opening the install on the download's 100%, and one opening it on a
-		// fabricated 0% for the whole of signing and installing.
-		if let phase, phase != previous?.phase, progress == nil {
-			next.progressKnown = false
+		if let bytesDone {
+			next.bytesDone = bytesDone
+			next.bytesTotal = (bytesTotal ?? 0) > 0 ? bytesTotal : nil
+			next.bytesPerSecond = bytesPerSecond
 		}
-		if let detail { next.detail = detail }
+		if let stage {
+			next.stage = stage
+			next.stageIndex = stageIndex
+			next.stageCount = stageCount
+		}
 		if let queued { next.queued = queued }
 		if let mode { next.mode = mode }
+		if let runIndex { next.runIndex = runIndex }
+		if let runTotal { next.runTotal = runTotal }
+		if let errorMessage { next.errorMessage = errorMessage }
 
-		// The wave rides along with every state but is never a reason to push
-		// one: it advances on its own clock, and comparing it here would turn
-		// every redundant call into an update. What is compared is the job.
 		if let previous {
-			var comparable = next
-			comparable.wave = previous.wave
-			guard comparable != previous else { return }
+			guard next != previous else { return }
+			// A progress tick that moves nothing a user can see is not a push.
+			if !force, !isUrgentChange(from: previous, to: next), isNegligibleTick(from: previous, to: next) {
+				return
+			}
 		}
-
-		next.wave = wavePhase()
 
 		if card == nil {
 			// No card on screen and the job still running. The island must not sit
 			// empty through work the user can see happening in the app, so this
-			// state — a phase change, by construction: a progress tick carries no
-			// new phase and cannot reach here with one — starts a fresh card.
+			// state — a phase change, by construction — starts a fresh card.
 			//
 			// Once per phase, so a request the system refuses is asked again at
 			// the next stage of the job and not once per tick.
@@ -725,25 +678,56 @@ final class LiveActivityController {
 			activity = revived
 			lastState = next
 			aliases.insert(appID)
-			startBeat()
+			startKeepAlive()
 			return
 		}
 
 		// Nothing is dropped here. The pump keeps one push in flight and always
-		// sends the newest state, which is a strictly better answer to a burst
-		// than discarding ticks and hoping the last one survives.
+		// sends the newest state.
 		lastState = next
 		enqueue(next, urgent: force)
+	}
+
+	/// Whether the difference between two states is news that should bypass the
+	/// rate gap: a phase, a stage, a fraction appearing or vanishing, an error,
+	/// a different app.
+	private func isUrgentChange(
+		from old: DownloadActivityAttributes.ContentState,
+		to new: DownloadActivityAttributes.ContentState
+	) -> Bool {
+		old.phase != new.phase
+			|| old.stage != new.stage
+			|| old.stageIndex != new.stageIndex
+			|| old.isDeterminate != new.isDeterminate
+			|| old.errorMessage != new.errorMessage
+			|| old.appName != new.appName
+			|| old.runIndex != new.runIndex
+			|| !new.phase.isActive
+	}
+
+	/// A tick whose fraction moved less than half a percent and whose byte line
+	/// reads the same is invisible on the card.
+	private func isNegligibleTick(
+		from old: DownloadActivityAttributes.ContentState,
+		to new: DownloadActivityAttributes.ContentState
+	) -> Bool {
+		guard old.queued == new.queued, old.mode == new.mode, old.runTotal == new.runTotal else { return false }
+		let moved = abs(new.clampedProgress - old.clampedProgress)
+		guard moved < progressEpsilon else { return false }
+		let formatter = DownloadActivityAttributes.ContentState.byteFormatter
+		let oldBytes = old.bytesDone.map { formatter.string(fromByteCount: $0) }
+		let newBytes = new.bytesDone.map { formatter.string(fromByteCount: $0) }
+		return oldBytes == newBytes
 	}
 
 	/// The work finished.
 	///
 	/// The card stops being live the instant this returns: `activity` is cleared,
 	/// so a transfer starting underneath the result gets the slot rather than
-	/// stacking beside it. The result itself is held on screen for the moment it
-	/// takes to read, and the hold is ended by a task — short by design, because
-	/// the island must be empty again by the time the user looks up from the
-	/// Home Screen.
+	/// stacking beside it. The final state — "Installed" or "Failed" with its
+	/// reason — is handed to the system with a dismissal deadline (4 s for a
+	/// success, 8 s for a failure), so it is seen even if this process is
+	/// suspended right after.
 	///
 	/// `appID` is how a late caller is kept out. The install it was watching may
 	/// have finished long after the island moved on to the next transfer, and it
@@ -760,21 +744,23 @@ final class LiveActivityController {
 		jobIsActive = false
 		reviveAttemptedPhase = nil
 
-		// The card may not be in hand — it went stale during a suspension, or the
-		// process was restarted under it. It is still on screen, and a result
-		// that cannot reach it is the island left saying "Signing and installing"
-		// after the app is already on the Home Screen. Asked for, adopted, ended.
 		guard let current else { return }
 
-		var state = DownloadActivityAttributes.ContentState(
+		let now = Date()
+		let previous = lastState
+		let state = DownloadActivityAttributes.ContentState(
 			phase: success ? .finished : .failed,
 			appName: appName,
-			progress: success ? 1 : (lastState?.progress ?? 0),
-			detail: detail,
+			progress: success ? 1 : (previous?.progress ?? 0),
+			isDeterminate: success ? true : (previous?.isDeterminate ?? false),
+			phaseStartedAt: now,
+			jobStartedAt: previous?.jobStartedAt ?? now,
+			mode: previous?.mode,
 			queued: 0,
-			mode: lastState?.mode
+			runIndex: previous?.runIndex,
+			runTotal: previous?.runTotal,
+			errorMessage: success ? nil : (detail.isEmpty ? nil : detail)
 		)
-		state.wave = wavePhase()
 
 		// Out of the live slot first, so the next transfer is never held up by
 		// the result — and so nothing that arrives during the hold can paint
@@ -784,11 +770,10 @@ final class LiveActivityController {
 		pending = nil
 		pendingIsUrgent = false
 		lastPushedAt = nil
-		lastPushedPhase = state.phase
-		jobStartedAt = nil
-		lastMeasuredAt = nil
+		lastPushedState = state
 		aliases = []
 		generation += 1
+		stopKeepAlive()
 
 		// A previous result goes now rather than at the end of its own hold.
 		retireLingering()
@@ -796,29 +781,15 @@ final class LiveActivityController {
 		lingering = current
 
 		let hold = success ? successHold : failureHold
-		let deadline = Date().addingTimeInterval(hold)
+		let deadline = now.addingTimeInterval(hold)
 
-		// One call, and from here the card is the system's, not this process's:
-		// the final state stays on screen until the deadline and is then
-		// dismissed, whether or not this app is still running. The old
-		// update → sleep → end dance removed the card only if the process
-		// survived the sleep — which it usually does not when the install lands
-		// while the user is on the Home Screen, and that was the card stuck at
-		// 100% with "Installed" written on it, indefinitely, on device.
-		//
-		// The call itself is still a task, and a task needs a process to run in.
-		// The install lands while the user is on the Home Screen *by design*, so
-		// the one moment that must not be suspended is this one: the hold keeps
-		// the app scheduled until the end has actually been handed over. It is
-		// released by the same task, and it is the only hold this file takes.
+		// One call, and from here the card is the system's: the final state stays
+		// on screen until the deadline and is then dismissed, whether or not this
+		// app is still running. The keep-alive hold makes sure the call itself is
+		// handed over before the process can be suspended.
 		holdFinale()
 
 		#if DEBUG
-		// The end of the walk, said out loud. Every other state the card is handed
-		// is logged where it is pushed; the result is not pushed but *ended*, so a
-		// run that finds no "push finished" line cannot tell "the result was never
-		// delivered" from "the result is delivered by a different route". This is
-		// that route, named, with the deadline the system was given.
 		Self.pushLog.notice(
 			"card: result \(state.phase.rawValue, privacy: .public) for \(appName, privacy: .public) — held \(hold, privacy: .public)s then dismissed by the system"
 		)
@@ -826,7 +797,7 @@ final class LiveActivityController {
 
 		pendingEnd = Task { [weak self] in
 			await current.end(
-				ActivityContent(state: state, staleDate: deadline),
+				ActivityContent(state: state, staleDate: nil),
 				dismissalPolicy: .after(deadline)
 			)
 
@@ -889,8 +860,7 @@ final class LiveActivityController {
 
 		guard let adopted else { return nil }
 		activity = adopted
-		if jobStartedAt == nil { jobStartedAt = Date() }
-		startBeat()
+		startKeepAlive()
 		Self.pushLog.notice("card: took back the card that was already up (\(adopted.id, privacy: .public))")
 		return adopted
 	}
@@ -906,14 +876,12 @@ final class LiveActivityController {
 		pending = nil
 		pendingIsUrgent = false
 		lastPushedAt = nil
-		lastPushedPhase = nil
-		jobStartedAt = nil
-		lastMeasuredAt = nil
+		lastPushedState = nil
 		aliases = []
 		jobIsActive = false
 		reviveAttemptedPhase = nil
 		generation += 1
-		stopBeat()
+		stopKeepAlive()
 		end(current, immediately: true)
 	}
 
@@ -1034,131 +1002,47 @@ final class LiveActivityController {
 		}
 	}
 
-	// MARK: - The wave
+	// MARK: - Keep-alive
 
-	/// Where the wave is now, 0…1 round the card.
+	/// Keep a silent card from going stale.
 	///
-	/// Off the clock rather than off a counter, so two waves pushed a second
-	/// apart are a second apart in phase no matter how many pushes were
-	/// coalesced in between — and *capped*, because the clock alone is wrong the
-	/// moment a phase goes quiet: a push arriving after twenty-five silent
-	/// seconds would move the light four and a half times round the card, and the
-	/// view, told to glide there, would fly rather than drift. A quarter turn is
-	/// the most any single step may carry, which is exactly what the beat's own
-	/// step wants and less than a second's worth of a transfer's.
-	private func wavePhase(at date: Date = Date()) -> Double {
-		let base: Double
-
-		if let previous = lastState?.wave, previous.isFinite {
-			let elapsed = lastWaveAt.map { date.timeIntervalSince($0) } ?? 0
-			base = previous + min(0.25, max(0, elapsed) / wavePeriod)
-		} else {
-			// A card that has just appeared puts its light wherever the clock is,
-			// so two jobs in a row do not both begin with the wave in the same
-			// place.
-			base = date.timeIntervalSinceReferenceDate / wavePeriod
-		}
-
-		lastWaveAt = date
-		return base - floor(base)
-	}
-
-	/// Keep a working card fresh while there is something to keep fresh.
-	///
-	/// The pipeline's own ticks cannot do it: progress is bursty and the long
-	/// phases are silent — signing reports nothing for minutes — so a card whose
-	/// freshness came only from those ticks would read as stale exactly when the
-	/// user is staring at the island wondering whether anything is still
-	/// happening. One push every twenty-five seconds keeps the sixty-second
-	/// window open, and it is the same push that carries the light a quarter of
-	/// the way round the card, so a silent phase is not a frozen one.
-	///
-	/// The beat used to push a *changed* state every 0.7 seconds to carry the
-	/// wave round the rim. That is what made the island blink: every Live
-	/// Activity update is re-rendered and cross-faded by the system, so a card
-	/// updated three times a second pulses — and on the compact island, where the
-	/// rim is 22 pt across, the pulse is the only thing the eye can see. Three
-	/// pushes a minute, each one taking twenty seconds to complete its travel, is
-	/// the opposite of that: continuous drift, and a cross-fade the eye has no
-	/// reason to notice.
-	///
-	/// It stops with the job. Once there is no card and no result, there is
-	/// nothing to keep up, and the beat cancels itself on the next step.
-	private func startBeat() {
-		guard beat == nil else { return }
-		beat = Task { [weak self] in
+	/// A determinate phase refreshes itself with every tick it reports. A phase
+	/// with no fraction — signing, preparing, an install that reports nothing —
+	/// can go minutes without news, and without a push its stale date passes.
+	/// So while such a phase is up, the same state is re-stamped every 45 s
+	/// against a 90 s window. It carries no change: the visible motion on a
+	/// silent card is the widget's own elapsed timer, which needs no push.
+	private func startKeepAlive() {
+		guard keepAlive == nil else { return }
+		keepAlive = Task { [weak self] in
 			while true {
 				guard let self else { return }
 				try? await Task.sleep(nanoseconds: UInt64(self.keepFresh * 1_000_000_000))
 				if Task.isCancelled { return }
-				self.step()
+				self.keepAliveStep()
 			}
 		}
 	}
 
-	private func stopBeat() {
-		beat?.cancel()
-		beat = nil
+	private func stopKeepAlive() {
+		keepAlive?.cancel()
+		keepAlive = nil
 	}
 
-/// One step of the beat: the same work, a little further round.
-	private func step() {
+	private func keepAliveStep() {
 		guard isAuthorised else { return }
-
-		if var state = lastState, state.phase.isActive {
-			// The one thing that changes is the light. The job is the same job it
-			// was twenty-five seconds ago — that is what makes this a keep-alive
-			// rather than news — and the wave is what carries it: a quarter turn
-			// per step, which the card's own glide spreads over the twenty
-			// seconds that follow, so a signing phase breathes instead of sitting
-			// frozen at a hue it has been holding since it began.
-			//
-			// The *figure* is not re-asserted. A keep-alive that carries the last
-			// fraction forward is a keep-alive that keeps a stopped number alive:
-			// it re-stamps the state as fresh every twenty-five seconds, so the
-			// card never even reaches the stale age the widget uses to drop a
-			// number — the island is handed a live-looking "60%" for as long as
-			// the process runs, long after the transfer stopped measuring one.
-			// That is the whole of "it parks on a number": measured on a stalled
-			// transfer, the beat pushed 60% nineteen seconds after the app went
-			// to the background and would have gone on doing it indefinitely.
-			//
-			// So the beat drops the figure once the app has had nothing real to
-			// say for longer than any healthy phase would go quiet. The phase and
-			// the light still go up — the job is still this job — and the number
-			// returns the moment a real reading arrives, because that is a push
-			// of its own.
-			if let measured = lastMeasuredAt,
-			   Date().timeIntervalSince(measured) > Self.figureLifetime {
-				state.progressKnown = false
-				// And the line under the bar, for the same reason and by the same
-				// clock. It carries the byte count and the rate of the last real
-				// reading — "9.9 MB of 16.4 MB · 1.1 MB/s" — and a rate is the
-				// most perishable figure on the card: left in place it reads as a
-				// transfer still moving at full speed, which is the same lie as
-				// the parked percentage. Nothing honest can be said about where
-				// the job has got to without a fresh measurement, so the card
-				// says exactly that.
-				//
-				// Only the transfer, though. Signing and installing are silent by
-				// nature — minutes of work with no fraction to report — and their
-				// lines are not measurements that went stale: "Signing...",
-				// "Installing..." are the honest present tense of a phase that is
-				// genuinely still running. Only a phase whose words *were* a
-				// reading loses them.
-				if state.phase == .downloading {
-					state.detail = "Reconnecting…"
-				}
-			}
-			state.wave = wavePhase()
-			lastState = state
-			enqueue(state)
+		guard activity != nil, let state = lastState, state.phase.isActive else {
+			// Terminal, or the card was swiped away: nothing to keep up.
+			stopKeepAlive()
 			return
 		}
-
-		// Terminal, or the card was swiped away. The result takes care of
-		// itself, so with nothing lingering the beat has no reason to exist.
-		if lingering == nil { stopBeat() }
+		// A determinate phase that is still moving pushes on its own, and one
+		// that stopped moving should be allowed to go stale rather than be
+		// re-asserted as live.
+		guard !state.isDeterminate else { return }
+		// Recently pushed means recently stamped.
+		if let at = lastPushedAt, Date().timeIntervalSince(at) < keepFresh { return }
+		enqueue(state)
 	}
 
 	// MARK: - The pump
@@ -1197,7 +1081,6 @@ final class LiveActivityController {
 			else {
 				activity = nil
 				lastState = nil
-				jobStartedAt = nil
 				break
 			}
 			guard let state = pending else { break }
@@ -1211,25 +1094,16 @@ final class LiveActivityController {
 			// has been pushed, so there is no gap to measure from. The reading
 			// right after it is exempt on purpose; see `firstContentIsFree`.
 			let isBirth = lastPushedAt == nil
+			let changedNews = lastPushedState.map { isUrgentChange(from: $0, to: state) } ?? true
 			let urgent = pendingIsUrgent
 				|| (firstContentIsFree && !isBirth)
-				|| state.phase != lastPushedPhase
-				|| !state.phase.isActive
+				|| changedNews
 			if !urgent, let at = lastPushedAt {
-				let wait = currentGap() - Date().timeIntervalSince(at)
+				let wait = progressGap - Date().timeIntervalSince(at)
 				if wait > 0 {
-					// The gap is a cadence limit, not a phase filter: a state that
-					// arrives inside it waits its turn. But the wait must not
-					// outlive the state. A phase change or a result arriving mid-gap
-					// flips the urgent latch, and a single long sleep cannot see
-					// that flip. One long sleep was also what let a finish that
-					// landed during the wait bump the generation and take the
-					// pending phase down with it: the island jumped from the last
-					// download reading straight to the result, and Preparing /
-					// Signing / Installing never appeared. Sliced, the sleep
-					// re-reads both every tenth of a second, so the newest phase
-					// goes out within a beat of arriving — and a card that died
-					// under it is noticed the same way.
+					// Sliced, so a phase change or a result that arrives mid-gap
+					// (it flips the urgent latch) goes out within a tenth of a
+					// second instead of waiting out the whole gap.
 					var remaining = wait
 					while remaining > 0, token == generation, !pendingIsUrgent {
 						let slice = min(remaining, 0.1)
@@ -1244,18 +1118,12 @@ final class LiveActivityController {
 			pendingIsUrgent = false
 			if !isBirth { firstContentIsFree = false }
 			lastPushedAt = Date()
-			lastPushedPhase = state.phase
+			lastPushedState = state
 			#if DEBUG
-			// Every push, on the console, so the cadence one actually costs can be
-			// read rather than believed. A card updated several times a second is a
-			// card that blinks, and that is not something a picture of the island
-			// on a simulator can show.
-			// `.notice` rather than `.debug`, because a debug-level line is not
-			// collected by `log show` without turning debug logging on for the
-			// process — and a measurement that has to be enabled is a measurement
-			// nobody takes. Debug builds only.
+			// Every push, on the console, so the cadence can be read rather than
+			// believed.
 			Self.pushLog.notice(
-				"card: push \(state.phase.rawValue, privacy: .public) \(Int((state.progress * 100).rounded()), privacy: .public)% known=\(state.progressKnown ?? true, privacy: .public) wave=\(String(format: "%.3f", state.wave ?? 0), privacy: .public) — \(state.detail, privacy: .public)"
+				"card: push \(state.phase.rawValue, privacy: .public) \(Int((state.progress * 100).rounded()), privacy: .public)% determinate=\(state.isDeterminate, privacy: .public) stage=\(state.stageIndex ?? 0, privacy: .public)/\(state.stageCount ?? 0, privacy: .public) bytes=\(state.bytesDone ?? -1, privacy: .public) urgent=\(urgent, privacy: .public)"
 			)
 			#endif
 			await current.update(content(state))
@@ -1276,10 +1144,11 @@ final class LiveActivityController {
 	/// dies mid-transfer leaves a card the system knows is stale rather than one
 	/// that looks like it is still working for ever.
 	private func content(_ state: DownloadActivityAttributes.ContentState) -> ActivityContent<DownloadActivityAttributes.ContentState> {
-		let isTerminal = state.phase == .finished || state.phase == .failed
+		let isTerminal = !state.phase.isActive
+		let window = state.isDeterminate ? freshness : silentFreshness
 		return ActivityContent(
 			state: state,
-			staleDate: isTerminal ? nil : Date().addingTimeInterval(freshness)
+			staleDate: isTerminal ? nil : Date().addingTimeInterval(window)
 		)
 	}
 
@@ -1335,13 +1204,12 @@ enum LiveStatus {
 		bundleID: String? = nil,
 		mode: String? = nil
 	) {
-		_mirror(phase: detail.isEmpty ? "Starting" : detail, title: appName)
+		_mirror(phase: detail.isEmpty ? String(localized: "Starting…") : detail, title: appName)
 		guard #available(iOS 16.2, *) else { return }
 		Task { @MainActor in
 			LiveActivityController.shared.begin(
 				appID: appID,
 				appName: appName,
-				detail: detail,
 				queued: queued,
 				bundleID: bundleID,
 				mode: mode
@@ -1349,13 +1217,17 @@ enum LiveStatus {
 		}
 	}
 
+	/// `detail` is kept for the call sites and the continued-processing mirror;
+	/// the card itself formats its second line from structured facts.
 	static func ensure(
 		appID: String,
 		appName: String,
 		phase: DownloadActivityAttributes.ContentState.Phase,
 		detail: String = "",
 		mode: String? = nil,
-		queued: Int? = nil
+		queued: Int? = nil,
+		runIndex: Int? = nil,
+		runTotal: Int? = nil
 	) {
 		guard #available(iOS 16.2, *) else { return }
 		Task { @MainActor in
@@ -1363,32 +1235,56 @@ enum LiveStatus {
 				appID: appID,
 				appName: appName,
 				phase: phase,
-				detail: detail,
 				mode: mode,
-				queued: queued
+				queued: queued,
+				runIndex: runIndex,
+				runTotal: runTotal
 			)
 		}
 	}
 
+	/// Report where the job is.
+	///
+	/// - `progress` + `progressKnown`: the fraction and whether it is a real
+	///   measurement (default true when a fraction is given).
+	/// - `bytesDone`/`bytesTotal`/`bytesPerSecond`: raw transfer figures; the
+	///   widget formats them.
+	/// - `stage`/`stageIndex`/`stageCount`: the signing pipeline's step. A stage
+	///   change is always pushed at once.
+	/// - `runIndex`/`runTotal`: the app's place in a multi-sign run.
+	/// - `detail` is only mirrored to the continued-processing surface.
 	static func update(
 		phase: DownloadActivityAttributes.ContentState.Phase,
 		appName: String,
-		progress: Double,
+		progress: Double? = nil,
 		detail: String = "",
-		queued: Int = 0,
+		/// Nil leaves whatever the card already says.
+		queued: Int? = nil,
 		progressKnown: Bool? = nil,
 		force: Bool = false,
 		appID: String? = nil,
-		mode: String? = nil
+		mode: String? = nil,
+		bytesDone: Int64? = nil,
+		bytesTotal: Int64? = nil,
+		bytesPerSecond: Double? = nil,
+		stage: String? = nil,
+		stageIndex: Int? = nil,
+		stageCount: Int? = nil,
+		runIndex: Int? = nil,
+		runTotal: Int? = nil,
+		errorMessage: String? = nil
 	) {
 		// The transfer's real fraction while there is one, and nothing at all for
 		// the phases that have no fraction of their own — the same rule the island
-		// follows, for the same reason: a number that is not a number is a lie the
-		// user can see.
+		// follows.
+		let mirrorText = !detail.isEmpty
+			? detail
+			: (DownloadActivityAttributes.ContentState.bytesLine(done: bytesDone, total: bytesTotal, rate: bytesPerSecond)
+				?? phase.title)
 		_mirror(
-			phase: detail.isEmpty ? phase.title : detail,
+			phase: mirrorText,
 			title: appName,
-			progress: progressKnown == false ? nil : progress
+			progress: (progressKnown == false || progress == nil) ? nil : progress
 		)
 		guard #available(iOS 16.2, *) else { return }
 		Task { @MainActor in
@@ -1396,18 +1292,34 @@ enum LiveStatus {
 				phase: phase,
 				appName: appName,
 				progress: progress,
-				detail: detail,
 				queued: queued,
 				progressKnown: progressKnown,
 				force: force,
 				appID: appID,
-				mode: mode
+				mode: mode,
+				bytesDone: bytesDone,
+				bytesTotal: bytesTotal,
+				bytesPerSecond: bytesPerSecond,
+				stage: stage,
+				stageIndex: stageIndex,
+				stageCount: stageCount,
+				runIndex: runIndex,
+				runTotal: runTotal,
+				errorMessage: errorMessage
 			)
 		}
 	}
 
+	/// The job is over: the card shows "Installed" (4 s) or "Failed" with
+	/// `detail` as the reason (8 s), then the system dismisses it.
 	static func finish(success: Bool, appName: String, detail: String, appID: String? = nil) {
-		_mirror(phase: detail.isEmpty ? (success ? "Installed" : "Failed") : detail, title: appName)
+		_mirror(
+			phase: detail.isEmpty
+				? (success ? DownloadActivityAttributes.ContentState.Phase.finished.title
+					: DownloadActivityAttributes.ContentState.Phase.failed.title)
+				: detail,
+			title: appName
+		)
 		guard #available(iOS 16.2, *) else { return }
 		Task { @MainActor in
 			LiveActivityController.shared.finish(

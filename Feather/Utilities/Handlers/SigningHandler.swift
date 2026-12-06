@@ -43,7 +43,7 @@ final class SigningHandler: NSObject {
 	/// does, in the order it does them, and they are told as they begin.
 	///
 	/// Called on whatever thread the pipeline is on.
-	enum Stage: String {
+	enum Stage: String, CaseIterable {
 		/// Reading the app out of the Library into a work directory.
 		case preparing
 		/// Rewriting the bundle: identity, icon, plugins, injection, slice fixups.
@@ -52,6 +52,11 @@ final class SigningHandler: NSObject {
 		case sealing
 		/// Moving the signed bundle into `Signed/` and writing its Library row.
 		case finishing
+
+		/// Where this stage sits, 1-based, for the card's stepped bar.
+		var index: Int { (Self.allCases.firstIndex(of: self) ?? 0) + 1 }
+		/// How many stages there are.
+		var count: Int { Self.allCases.count }
 
 		/// What the live card says while this stage is running.
 		var detail: String {
