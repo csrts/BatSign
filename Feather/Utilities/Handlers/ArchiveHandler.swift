@@ -12,26 +12,40 @@ import SwiftUI
 import IDeviceSwift
 
 final class ArchiveHandler: NSObject {
-	@ObservedObject var viewModel: InstallerStatusViewModel
+	// A plain reference: `@ObservedObject` does nothing inside an NSObject, and
+	// only made the whole class implicitly main-actor isolated.
+	let viewModel: InstallerStatusViewModel
 	
 	private let _fileManager = FileManager.default
 	private let _uuid = UUID().uuidString
 	private var _payloadUrl: URL?
 	
-	private var _app: AppInfoPresentable
+	/// Values read out of the `viewContext` app on the main actor, in `init`.
+	/// `move()` and `moveToArchive()` run off the main actor and must never
+	/// touch the managed object itself.
+	private let _appDirectory: URL?
+	private let _appName: String
+	private let _appVersion: String
 	private let _uniqueWorkDir: URL
 	
+	@MainActor
 	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) {
 		self.viewModel = viewModel
-		self._app = app
-		self._uniqueWorkDir = _fileManager.temporaryDirectory
+		self._appDirectory = Storage.shared.getAppDirectory(for: app)
+		// A package with no `CFBundleShortVersionString` — which is legal, and
+		// which a partially imported record always has — used to trap on the
+		// way out of the share sheet. The name is a file name; it does not need
+		// to be perfect, it needs to be there.
+		self._appName = app.name ?? "App"
+		self._appVersion = app.version ?? "1.0"
+		self._uniqueWorkDir = FileManager.default.temporaryDirectory
 			.appendingPathComponent("FeatherInstall_\(_uuid)", isDirectory: true)
 		
 		super.init()
 	}
 	
 	func move() async throws {
-		guard let appUrl = Storage.shared.getAppDirectory(for: _app) else {
+		guard let appUrl = _appDirectory else {
 			throw SigningFileHandlerError.appNotFound
 		}
 		
@@ -46,19 +60,21 @@ final class ArchiveHandler: NSObject {
 	
 	func archive() async throws -> URL {
 		return try await Task.detached(priority: .userInitiated) { [self] in
-			guard let payloadUrl = await self._payloadUrl else {
+			guard let payloadUrl = self._payloadUrl else {
 				throw SigningFileHandlerError.appNotFound
 			}
 			
+			let throttle = ProgressThrottle(interval: 0.25, delta: 0.01)
 			let zipUrl = self._uniqueWorkDir.appendingPathComponent("Archive.zip")
 			let ipaUrl = self._uniqueWorkDir.appendingPathComponent("Archive.ipa")
 			
-			try await Zip.zipFiles(
+			try Zip.zipFiles(
 				paths: [payloadUrl],
 				zipFilePath: zipUrl,
 				password: nil,
 				compression: ArchiveHandler.compression(),
 				progress: { progress in
+					guard throttle.shouldEmit(progress) else { return }
 					Task { @MainActor in
 						self.viewModel.packageProgress = progress
 					}
@@ -70,12 +86,8 @@ final class ArchiveHandler: NSObject {
 	}
 	
 	func moveToArchive(_ package: URL, shouldOpen: Bool = false) async throws -> URL? {
-		// A package with no `CFBundleShortVersionString` — which is legal, and
-		// which a partially imported record always has — used to trap here on the
-		// way out of the share sheet. The name is a file name; it does not need to
-		// be perfect, it needs to be there.
-		let name = _app.name ?? "App"
-		let version = _app.version ?? "1.0"
+		let name = _appName
+		let version = _appVersion
 		let appendingString = "\(name)_\(version)_\(Int(Date().timeIntervalSince1970)).ipa"
 		let dest = _fileManager.archives.appendingPathComponent(appendingString)
 

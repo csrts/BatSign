@@ -20,6 +20,11 @@ final class SigningHandler: NSObject {
 	private let _target: SigningTarget
 	private var _options: Options
 	private let _uniqueWorkDir: URL
+	/// One walk of the copied bundle, taken at the start of `modify()` and
+	/// shared by the steps that only need its *original* layout (plugin id
+	/// rewrites, `_CodeSignature` removal) — each used to walk the whole tree
+	/// again. The arm64e fixup still walks afresh: it must see injected files.
+	private var _bundleSnapshot: [String]?
 	// the options struct is not gonna decode these so
 	// we're just going to do this. If appicon is not
 	// specified, we're not going to modify the app
@@ -117,6 +122,7 @@ final class SigningHandler: NSObject {
 		}
 
 		onStage?(.modifying)
+		_bundleSnapshot = _listFiles(at: movedAppPath)
 		
 		// `NSDictionary(contentsOf:)` is failable — it returns nil for a plist that
 		// is missing, empty, binary or simply not a plist — and this used to be
@@ -201,8 +207,6 @@ final class SigningHandler: NSObject {
 			_target.certificate != nil
 		{
 			try await handler.sign()
-//		} else if _options.signingOption == .adhoc {
-//			try await handler.adhocSign()
 		} else if _options.signingOption == .onlyModify {
 			//
 		} else {
@@ -409,7 +413,7 @@ extension SigningHandler {
 		new newIdentifier: String,
 		for app: URL
 	) async throws {
-		let pluginBundles = _enumerateFiles(at: app) {
+		let pluginBundles = _snapshotFiles(at: app) {
 			$0.hasSuffix(".app") || $0.hasSuffix(".appex")
 		}
 		
@@ -424,7 +428,7 @@ extension SigningHandler {
 			
 			// CFBundleIdentifier
 			if let oldValue = infoDict["CFBundleIdentifier"] as? String {
-				let newValue = oldValue.replacingOccurrences(of: oldIdentifier, with: newIdentifier)
+				let newValue = Self._replacingIdentifierPrefix(oldValue, old: oldIdentifier, new: newIdentifier)
 				if oldValue != newValue {
 					infoDict["CFBundleIdentifier"] = newValue
 					didChange = true
@@ -433,7 +437,7 @@ extension SigningHandler {
 			
 			// WKCompanionAppBundleIdentifier
 			if let oldValue = infoDict["WKCompanionAppBundleIdentifier"] as? String {
-				let newValue = oldValue.replacingOccurrences(of: oldIdentifier, with: newIdentifier)
+				let newValue = Self._replacingIdentifierPrefix(oldValue, old: oldIdentifier, new: newIdentifier)
 				if oldValue != newValue {
 					infoDict["WKCompanionAppBundleIdentifier"] = newValue
 					didChange = true
@@ -441,13 +445,17 @@ extension SigningHandler {
 			}
 			if let extensionDict = (infoDict["NSExtension"] as? NSDictionary)?.mutableCopy() as? NSMutableDictionary {
 				// NSExtension → NSExtensionAttributes → WKAppBundleIdentifier
+				// Explicit mutable copy: the nested container from
+				// `NSDictionary(contentsOf:)` is not guaranteed to be mutable,
+				// and a failed `as? NSMutableDictionary` silently skipped this.
 				if
-					let attributes = extensionDict["NSExtensionAttributes"] as? NSMutableDictionary,
+					let attributes = (extensionDict["NSExtensionAttributes"] as? NSDictionary)?.mutableCopy() as? NSMutableDictionary,
 					let oldValue = attributes["WKAppBundleIdentifier"] as? String
 				{
-					let newValue = oldValue.replacingOccurrences(of: oldIdentifier, with: newIdentifier)
+					let newValue = Self._replacingIdentifierPrefix(oldValue, old: oldIdentifier, new: newIdentifier)
 					if oldValue != newValue {
 						attributes["WKAppBundleIdentifier"] = newValue
+						extensionDict["NSExtensionAttributes"] = attributes
 						didChange = true
 					}
 				}
@@ -456,7 +464,9 @@ extension SigningHandler {
 				if
 					let oldValue = extensionDict["NSExtensionFileProviderDocumentGroup"] as? String
 				{
-					let newValue = oldValue.replacingOccurrences(of: oldIdentifier, with: newIdentifier)
+					// A group id embeds the bundle id (`group.<id>…`), so this one
+					// matches on whole dot-separated components, not as a prefix.
+					let newValue = Self._replacingIdentifierComponents(oldValue, old: oldIdentifier, new: newIdentifier)
 					if oldValue != newValue {
 						extensionDict["NSExtensionFileProviderDocumentGroup"] = newValue
 						didChange = true
@@ -472,6 +482,41 @@ extension SigningHandler {
 		}
 	}
 	
+	/// `old` → `new` only when `value` is `old` itself or a child of it
+	/// (`old.` + suffix). Plain substring replacement also rewrote unrelated ids
+	/// that merely contain `old` (`com.foo` inside `com.foobar.ext`).
+	static func _replacingIdentifierPrefix(_ value: String, old: String, new: String) -> String {
+		guard !old.isEmpty else { return value }
+		if value == old { return new }
+		if value.hasPrefix(old + ".") {
+			return new + value.dropFirst(old.count)
+		}
+		return value
+	}
+
+	/// Replaces `old` wherever it appears as a run of whole dot-separated
+	/// components of `value` (e.g. `group.com.foo` → `group.com.bar`), never
+	/// inside a component (`com.foobar` is left alone).
+	static func _replacingIdentifierComponents(_ value: String, old: String, new: String) -> String {
+		guard !old.isEmpty else { return value }
+		var result = ""
+		var rest = Substring(value)
+		while let range = rest.range(of: old) {
+			let before = rest[..<range.lowerBound]
+			let after = rest[range.upperBound...]
+			let startsOK = result.isEmpty && before.isEmpty
+				|| (before.isEmpty ? result.hasSuffix(".") : before.hasSuffix("."))
+			let endsOK = after.isEmpty || after.hasPrefix(".")
+			if startsOK && endsOK {
+				result += before + new
+			} else {
+				result += rest[..<range.upperBound]
+			}
+			rest = after
+		}
+		return result + rest
+	}
+
 	/// The bundle ID prefix the selected profile requires, e.g. `com.dev.` for
 	/// `88PMTKV88R.com.dev.*`; nil for an explicit or `TEAMID.*` profile.
 	private func _requiredProfilePrefix() -> String? {
@@ -489,7 +534,7 @@ extension SigningHandler {
 	/// lacks the profile's prefix (one that never contained the main app's ID)
 	/// gets it prepended, so zsign is never handed an ID the profile rejects.
 	private func _prefixPluginIdentifiers(with prefix: String, for app: URL) async throws {
-		let pluginBundles = _enumerateFiles(at: app) {
+		let pluginBundles = _snapshotFiles(at: app) {
 			$0.hasSuffix(".app") || $0.hasSuffix(".appex")
 		}
 
@@ -557,13 +602,16 @@ extension SigningHandler {
 	}
 	
 	private func _locateMachosAndChangeToSDK26(for app: URL) async throws {
+		// `executableURL` is already absolute; appending it to `app` produced a
+		// path that does not exist, so this patch never ran.
 		if let url = Bundle(url: app)?.executableURL {
-			LCPatchMachOForSDK26(app.appendingPathComponent(url.relativePath).relativePath)
+			let result = LCPatchMachOForSDK26(url.path) ?? ""
+			Logger.signing.info("[\(self._uuid)] SDK26 patch \(url.lastPathComponent): \(result)")
 		}
 	}
 	
 	private func _locateCodeSignatureDirectories(for app: URL) async throws -> [URL] {
-		_enumerateFiles(at: app) { $0.hasSuffix("_CodeSignature") }
+		_snapshotFiles(at: app) { $0.hasSuffix("_CodeSignature") }
 	}
 	
 	private func _locateMachosAndFixupArm64eSlice(for app: URL) async throws {
@@ -572,20 +620,47 @@ extension SigningHandler {
 		}
 		
 		for fileURL in machoFiles {
+			let target: URL
 			switch fileURL.pathExtension {
 			case "dylib":
-				LCPatchMachOFixupARM64eSlice(fileURL.path)
+				target = fileURL
 			case "framework":
-				if
+				guard
 					let bundle = Bundle(url: fileURL),
 					let execURL = bundle.executableURL
-				{
-					LCPatchMachOFixupARM64eSlice(execURL.path)
+				else {
+					continue
 				}
+				target = execURL
 			default:
 				continue
 			}
+			// A malformed slice is reported and skipped, never written through.
+			if let message = LCPatchMachOFixupARM64eSlice(target.path) {
+				Logger.signing.warning("[\(self._uuid)] arm64e fixup skipped \(target.lastPathComponent): \(message)")
+			}
 		}
+	}
+	
+	/// Every relative path under `base`, in one walk.
+	private func _listFiles(at base: URL) -> [String] {
+		guard let fileEnum = _fileManager.enumerator(atPath: base.path) else {
+			return []
+		}
+		var results: [String] = []
+		while let file = fileEnum.nextObject() as? String {
+			results.append(file)
+		}
+		return results
+	}
+
+	/// `_enumerateFiles` over the snapshot taken at the start of `modify()`
+	/// (falls back to a fresh walk when there is none, or for another base).
+	private func _snapshotFiles(at base: URL, where predicate: (String) -> Bool) -> [URL] {
+		guard let snapshot = _bundleSnapshot, base == _movedAppPath else {
+			return _enumerateFiles(at: base, where: predicate)
+		}
+		return snapshot.filter(predicate).map { base.appendingPathComponent($0) }
 	}
 	
 	private func _enumerateFiles(at base: URL, where predicate: (String) -> Bool) -> [URL] {

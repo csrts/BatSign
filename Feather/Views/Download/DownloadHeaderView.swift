@@ -69,7 +69,7 @@ struct DownloadItemView: View {
 
 				Spacer()
 
-				Text(verbatim: "\(Int(overallProgress * 100))%")
+				Text(verbatim: "\(safePercent(overallProgress))%")
 					.font(.caption.weight(.semibold).monospacedDigit())
 					.foregroundStyle(.secondary)
 					.contentTransition(.numericText())

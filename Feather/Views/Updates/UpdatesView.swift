@@ -450,7 +450,7 @@ struct WSDownloadCard: View {
 
 				Spacer()
 
-				Text(verbatim: "\(Int(download.overallProgress * 100))%")
+				Text(verbatim: "\(safePercent(download.overallProgress))%")
 					.font(.caption.weight(.semibold).monospacedDigit())
 					.foregroundStyle(.secondary)
 					.contentTransition(.numericText())

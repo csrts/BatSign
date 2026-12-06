@@ -164,6 +164,13 @@ class Download: Identifiable, @unchecked Sendable {
 	/// finished file twice across a wake-up — cannot import the package twice.
 	var didStartProcessing = false
 
+	/// Limits `didWriteData` hops to the main thread (≈4 Hz). The live card is
+	/// itself spaced ≥2 s apart, so its cadence is unchanged; what goes away is
+	/// a full redraw of every observer per network chunk.
+	let transferThrottle = ProgressThrottle(interval: 0.25)
+	/// Same for unpacking (on 1% steps or 250 ms).
+	let unpackThrottle = ProgressThrottle(interval: 0.25, delta: 0.01)
+
 	let id: String
 	let url: URL
 	let fileName: String
@@ -1942,6 +1949,14 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
 	func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
 		guard let download = download(for: downloadTask) else { return }
+
+		// Throttled here, on the delegate queue, before the hop: the values are
+		// cumulative, so a skipped callback loses nothing the next one carries.
+		let fraction = totalBytesExpectedToWrite > 0
+			? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+			: 0
+		let isFinal = totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite
+		guard download.transferThrottle.shouldEmit(fraction, isFinal: isFinal) else { return }
 
 		DispatchQueue.main.async {
 			// Bytes are moving, so the transfer is running and the deadline for

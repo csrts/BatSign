@@ -25572,6 +25572,244 @@
           }
         }
       }
+    },
+    "This item no longer exists. It may have been removed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This item no longer exists. It may have been removed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该项目已不存在，可能已被移除。"
+          }
+        }
+      }
+    },
+    "This app is already being signed in the background. Try again when it has finished.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This app is already being signed in the background. Try again when it has finished."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 App 正在后台签名，请在完成后再试。"
+          }
+        }
+      }
+    },
+    "%@ could not be injected into the app.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ could not be injected into the app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将 %@ 注入到 App 中。"
+          }
+        }
+      }
+    },
+    "The load path in %@ could not be rewritten.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The load path in %@ could not be rewritten."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法改写 %@ 中的加载路径。"
+          }
+        }
+      }
+    },
+    "The Library is not available right now. Unlock your device, open BatSign and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Library is not available right now. Unlock your device, open BatSign and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资源库暂时不可用。请解锁设备并打开 BatSign 后重试。"
+          }
+        }
+      }
+    },
+    "Import Certificate?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Certificate?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入证书？"
+          }
+        }
+      }
+    },
+    "A link opened BatSign and wants to import a signing certificate. Only import it if you trust where the link came from.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A link opened BatSign and wants to import a signing certificate. Only import it if you trust where the link came from."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有链接打开了 BatSign，要求导入签名证书。仅在你信任该链接来源时才导入。"
+          }
+        }
+      }
+    },
+    "Download": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载"
+          }
+        }
+      }
+    },
+    "Download App?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download App?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载 App？"
+          }
+        }
+      }
+    },
+    "A link opened BatSign and wants to download an app from:\n%@\n\nIt will be added to your Library and will not be signed or installed until you confirm.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A link opened BatSign and wants to download an app from:\n%@\n\nIt will be added to your Library and will not be signed or installed until you confirm."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有链接打开了 BatSign，要求从以下地址下载 App：\n%@\n\n该 App 将添加到资源库，在你确认之前不会被签名或安装。"
+          }
+        }
+      }
+    },
+    "Send": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送"
+          }
+        }
+      }
+    },
+    "Send Certificate?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send Certificate?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送证书？"
+          }
+        }
+      }
+    },
+    "“%@” will receive this certificate’s private key and password. Anyone who has them can sign apps as you. Only continue if you started this from an app you trust.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” will receive this certificate’s private key and password. Anyone who has them can sign apps as you. Only continue if you started this from an app you trust."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”将收到此证书的私钥和密码。任何拿到它们的人都能以你的身份签名 App。仅在你是从信任的 App 发起此操作时才继续。"
+          }
+        }
+      }
+    },
+    "an unknown app": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "an unknown app"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知 App"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

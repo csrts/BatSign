@@ -266,8 +266,9 @@ final class BSJobKeepAlive {
 			BackgroundAudioManager.shared.restart()
 		}
 		#endif
-		if assertion == .invalid {
+		if assertion == .invalid, rearmBudget > 0 {
 			Self.log.error("keepalive: background assertion was gone — re-taking it")
+			rearmBudget -= 1
 			_beginAssertion()
 		}
 		// Every twelfth tick — once a minute — the state is said out loud rather
@@ -282,12 +283,40 @@ final class BSJobKeepAlive {
 
 	private func _beginAssertion() {
 		guard assertion == .invalid else { return }
-		assertion = UIApplication.shared.beginBackgroundTask(withName: "app.batsign.job") { [weak self] in
-			Task { @MainActor in self?._rearm() }
+		let box = _AssertionBox()
+		box.id = UIApplication.shared.beginBackgroundTask(withName: "app.batsign.job") { [weak self] in
+			// The system requires the expired assertion to be ended *before*
+			// this handler returns — ending it later from a Task is what got the
+			// process killed. The handler is delivered on the main thread; the
+			// fallback only exists so a future change cannot deadlock or skip it.
+			let expire = {
+				MainActor.assumeIsolated {
+					self?._assertionExpired(box.id)
+				}
+			}
+			if Thread.isMainThread {
+				expire()
+			} else {
+				DispatchQueue.main.sync(execute: expire)
+			}
 		}
+		assertion = box.id
+	}
+
+	/// Ends the expired assertion synchronously, then decides whether to ask again.
+	private func _assertionExpired(_ id: UIBackgroundTaskIdentifier) {
+		if id != .invalid {
+			UIApplication.shared.endBackgroundTask(id)
+		}
+		if assertion == id {
+			assertion = .invalid
+		}
+		_rearm()
 	}
 
 	private func _rearm() {
+		// Bounded: once the budget is spent the expired assertion stays ended
+		// rather than being re-requested forever with no time left.
 		guard isHolding, rearmBudget > 0 else { return }
 		rearmBudget -= 1
 		_endAssertion()
@@ -309,4 +338,10 @@ final class BSJobKeepAlive {
 		UIApplication.shared.endBackgroundTask(assertion)
 		assertion = .invalid
 	}
+}
+
+/// Carries the assertion id into its own expiration handler, which is created
+/// before `beginBackgroundTask` returns the id.
+private final class _AssertionBox: @unchecked Sendable {
+	var id: UIBackgroundTaskIdentifier = .invalid
 }

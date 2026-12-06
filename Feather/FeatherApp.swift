@@ -7,6 +7,7 @@
 
 import SwiftUI
 import Nuke
+import Zip
 import IDeviceSwift
 import OSLog
 #if DEBUG
@@ -1017,7 +1018,7 @@ struct FeatherApp: App {
 		let newest = cards.first
 		let description = newest.map {
 			let state = $0.content.state
-			return "\(state.phase.rawValue) \(Int((state.progress * 100).rounded()))% mode=\(state.mode ?? "-")"
+			return "\(state.phase.rawValue) \(safePercent(state.progress, rounded: true))% mode=\(state.mode ?? "-")"
 		} ?? "-"
 		Logger(subsystem: "app.batsign.ios", category: "livedemo")
 			.notice("livedemo: \(step, privacy: .public) — cards=\(cards.count, privacy: .public) \(description, privacy: .public)")
@@ -1049,29 +1050,38 @@ struct FeatherApp: App {
 					return
 				}
 				
-				let generator = UINotificationFeedbackGenerator()
-				generator.prepare()
-				
-				guard
-					let p12URL = FileManager.default.decodeAndWrite(base64: p12Base64, pathComponent: ".p12"),
-					let provisionURL = FileManager.default.decodeAndWrite(base64: provisionBase64, pathComponent: ".mobileprovision"),
-					FR.checkPasswordForCertificate(for: p12URL, with: password, using: provisionURL)
-				else {
-					generator.notificationOccurred(.error)
-					return
-				}
-				
-				FR.handleCertificateFiles(
-					p12URL: p12URL,
-					provisionURL: provisionURL,
-					p12Password: password
-				) { error in
-					if let error = error {
-						UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
-					} else {
-						generator.notificationOccurred(.success)
+				// Any web page or app can open this URL, so nothing is imported
+				// until the person says so.
+				let importAction = UIAlertAction(title: .localized("Import"), style: .default) { _ in
+					let generator = UINotificationFeedbackGenerator()
+					generator.prepare()
+					
+					guard
+						let p12URL = FileManager.default.decodeAndWrite(base64: p12Base64, pathComponent: ".p12"),
+						let provisionURL = FileManager.default.decodeAndWrite(base64: provisionBase64, pathComponent: ".mobileprovision"),
+						FR.checkPasswordForCertificate(for: p12URL, with: password, using: provisionURL)
+					else {
+						generator.notificationOccurred(.error)
+						return
+					}
+					
+					FR.handleCertificateFiles(
+						p12URL: p12URL,
+						provisionURL: provisionURL,
+						p12Password: password
+					) { error in
+						if let error = error {
+							UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
+						} else {
+							generator.notificationOccurred(.success)
+						}
 					}
 				}
+				UIAlertController.showAlertWithCancel(
+					title: .localized("Import Certificate?"),
+					message: .localized("A link opened BatSign and wants to import a signing certificate. Only import it if you trust where the link came from."),
+					actions: [importAction]
+				)
 				
 				return
 			}
@@ -1101,7 +1111,24 @@ struct FeatherApp: App {
 				let fullPath = url.validatedScheme(after: "/install/"),
 				let downloadURL = URL(string: fullPath)
 			{
-				_ = DownloadManager.shared.startDownload(from: downloadURL)
+				// Opened from outside (any web page can do this): the download is
+				// confirmed first, and the app it brings is then held in the
+				// pending tray — never signed or installed without a second,
+				// explicit confirmation.
+				let downloadAction = UIAlertAction(title: .localized("Download"), style: .default) { _ in
+					let transferID = UUID().uuidString
+					BSPendingSign.shared.requireConfirmation(forTransfer: transferID)
+					let download = DownloadManager.shared.startDownload(from: downloadURL, id: transferID)
+					if download.id != transferID {
+						// An existing transfer for the same URL was resumed instead.
+						BSPendingSign.shared.requireConfirmation(forTransfer: download.id)
+					}
+				}
+				UIAlertController.showAlertWithCancel(
+					title: .localized("Download App?"),
+					message: .localized("A link opened BatSign and wants to download an app from:\n%@\n\nIt will be added to your Library and will not be signed or installed until you confirm.", arguments: downloadURL.absoluteString),
+					actions: [downloadAction]
+				)
 			}
 		} else {
 			if url.pathExtension == "ipa" || url.pathExtension == "tipa" {
@@ -1120,9 +1147,11 @@ struct FeatherApp: App {
 						return
 					}
 
-					defer { url.stopAccessingSecurityScopedResource() }
-
+					// Released only once the import has finished: the copy runs in a
+					// detached task, and a `defer` here gave the access back before
+					// that task had read a byte, so Files/iCloud imports failed.
 					FR.handlePackageFile(url) { error in
+						url.stopAccessingSecurityScopedResource()
 						if let error {
 							_showImportFailure(url, reason: error.localizedDescription)
 						}
@@ -1155,9 +1184,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 		_ application: UIApplication,
 		didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
 	) -> Bool {
+		// Zip keeps its accepted extensions in a global set that is not
+		// synchronised; registering them per import raced concurrent unzips.
+		Zip.addCustomFileExtension("ipa")
+		Zip.addCustomFileExtension("tipa")
 		_createPipeline()
 		_createDocumentsDirectories()
-		ResetView.clearWorkCache()
+		ResetView.clearWorkCacheInBackground()
 		_addDefaultCertificates()
 		_removeBundledSource()
 
@@ -1258,7 +1291,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 			// full-width renders, and evicting the first shot to make room for the
 			// eighth is what makes a row of cards reload itself while the user is
 			// looking at it.
-			imageCache.costLimit = 260 * 1024 * 1024
+			//
+			// Capped by device memory, though: 260 MB of decoded images on a
+			// 2–3 GB device, on top of a signing pass, is what got the app
+			// jetsammed. 1/16 of RAM (min 64 MB) up to the old 260 MB; Nuke's
+			// ImageCache already empties itself on a memory warning.
+			let byRAM = Int(min(ProcessInfo.processInfo.physicalMemory / 16, UInt64(Int.max)))
+			imageCache.costLimit = min(260 * 1024 * 1024, max(64 * 1024 * 1024, byRAM))
 			$0.dataCache = dataCache
 			$0.imageCache = imageCache
 			$0.dataLoader = dataLoader

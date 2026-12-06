@@ -43,6 +43,12 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	func copy() async throws {
+		// Nothing is moved into the Library while it cannot keep a row for it
+		// (store not loaded yet, or the in-memory fallback): the files would
+		// outlive the session's record and become orphans in `Unsigned/`.
+		guard Storage.shared.canPersistImports else {
+			throw ImportedFileHandlerError.libraryUnavailable
+		}
 		try _fileManager.createDirectoryIfNeeded(at: _uniqueWorkDir)
 		
 		let destinationURL = _uniqueWorkDir.appendingPathComponent(_ipa.lastPathComponent)
@@ -54,13 +60,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	func extract() async throws {
-		if _ipa.pathExtension == "ipa" {
-			Zip.addCustomFileExtension("ipa")
-		}
-		if _ipa.pathExtension == "tipa" {
-			Zip.addCustomFileExtension("tipa")
-		}
-		
+		// `ipa`/`tipa` are registered with Zip once, at launch (AppDelegate).
 		let download = self._download
 		
 		try await withCheckedThrowingContinuation { continuation in
@@ -77,7 +77,9 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 						overwrite: true,
 						password: nil,
 						progress: { progress in
-							if let download = download {
+							// One hop per 1% / 250 ms instead of one per entry: an
+							// IPA with 10k files was 10k main-thread redraws.
+							if let download = download, download.unpackThrottle.shouldEmit(progress) {
 								DispatchQueue.main.async {
 									let previous = download.unpackageProgress
 									download.unpackageProgress = progress
@@ -271,12 +273,17 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		id: String,
 		identifier: String?
 	) {
-		guard !BSBulkSign.shared.isWaiting(for: id) else {
+		// A download started by an outside link (batsign://install/…) is never
+		// signed or installed on its own: it is held in the tray, whatever the
+		// mode, until the person confirms it.
+		let mustConfirm = BSPendingSign.shared.takeConfirmationHold(forTransfer: _transferID ?? _download?.id)
+
+		guard mustConfirm || !BSBulkSign.shared.isWaiting(for: id) else {
 			_enqueueOrFail(uuid: uuid, reason: reason, name: name, id: id)
 			return
 		}
 
-		if BSPendingSign.shared.collect(uuid: uuid, name: name, identifier: identifier) {
+		if BSPendingSign.shared.collect(uuid: uuid, name: name, identifier: identifier, force: mustConfirm) {
 			// The transfer's journal entry goes with this decision, and it has
 			// to: the journal exists to finish jobs at the next launch, and a
 			// package held for a confirmation is a job the person has *paused*,
@@ -588,6 +595,7 @@ private enum ImportedFileHandlerError: Error, LocalizedError {
 	case appNotFound
 	case unsafeArchiveEntry(String)
 	case unreadablePackage(String)
+	case libraryUnavailable
 
 	/// What the user is told when a package they asked for cannot be opened.
 	/// These sentences are the whole of it: the download failed, this is why, and
@@ -602,6 +610,8 @@ private enum ImportedFileHandlerError: Error, LocalizedError {
 			String(localized: "The package tries to write outside its own folder (\(entry)), so it was refused.")
 		case .unreadablePackage(let name):
 			String(localized: "‘\(name)’ could not be opened — the file is not a valid app package.")
+		case .libraryUnavailable:
+			String(localized: "The Library is not available right now. Unlock your device, open BatSign and try again.")
 		}
 	}
 }

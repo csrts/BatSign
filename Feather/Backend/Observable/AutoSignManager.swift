@@ -416,8 +416,9 @@ final class AutoSignManager: ObservableObject {
 			options: options,
 			batch: batch
 		)
-		enqueue(job: job)
-		return true
+		// The queue can still refuse (a duplicate of a job already queued or
+		// running); that is a "not taken", not a silent success.
+		return enqueue(job: job)
 	}
 
 	/// Clones an app: same app, new identity, parallel install.
@@ -470,9 +471,7 @@ final class AutoSignManager: ObservableObject {
 		// no say in work somebody asked for. Same rule as a clone.
 		guard force || isAutoSignEnabled else { return false }
 
-		let request: NSFetchRequest<Imported> = Imported.fetchRequest()
-		request.predicate = NSPredicate(format: "uuid == %@", uuid)
-		guard let app = (try? Storage.shared.context.fetch(request))?.first else { return false }
+		guard let app = Storage.shared.fetchImported(uuid: uuid) else { return false }
 
 		return enqueue(app: app, reason: reason, force: force, batch: batch)
 	}
@@ -497,13 +496,17 @@ final class AutoSignManager: ObservableObject {
 		BSJobJournal.shared.clear(reason: "signing job has no app")
 	}
 
-	private func enqueue(job: Job) {
+	@discardableResult
+	private func enqueue(job: Job) -> Bool {
 		// A retry is the one same-app enqueue that is legal while its own
 		// processing is still on the stack: the failing job IS `currentJob` when
 		// it asks for its second attempt. Every other same-app enqueue while the
 		// app is being processed is a duplicate and is refused.
-		guard currentJob?.appUUID != job.appUUID || job.retryCount > 0 else { return }
-		guard !queue.contains(where: { $0.appUUID == job.appUUID }) else { return }
+		guard currentJob?.appUUID != job.appUUID || job.retryCount > 0 else { return false }
+		guard !queue.contains(where: { $0.appUUID == job.appUUID }) else { return false }
+		// Manual signing of this app is in progress (SigningView): the
+		// automatic queue must not sign or retire the same source underneath it.
+		guard !manualSigningUUIDs.contains(job.appUUID) else { return false }
 
 		// The hold is taken *here*, not inside `_run`.
 		//
@@ -530,6 +533,7 @@ final class AutoSignManager: ObservableObject {
 			_isRunning = true
 			Task(priority: .userInitiated) { await _run() }
 		}
+		return true
 	}
 
 	// MARK: - A run of apps
@@ -541,7 +545,30 @@ final class AutoSignManager: ObservableObject {
 	/// the wrong one for a run, because a run would show that app as one of its
 	/// own and wait for a completion that belongs to somebody else's job.
 	func isBusy(_ uuid: String) -> Bool {
-		currentJob?.appUUID == uuid || queue.contains { $0.appUUID == uuid }
+		currentJob?.appUUID == uuid
+			|| queue.contains { $0.appUUID == uuid }
+			|| manualSigningUUIDs.contains(uuid)
+	}
+
+	// MARK: - Manual signing
+
+	/// Apps being signed from the signing sheet right now.
+	///
+	/// Manual signing runs outside the queue; this is what keeps the two from
+	/// working on the same app at once — the queue refuses to enqueue it, and
+	/// retirement (`isBusy`) leaves its source alone while the sheet copies it.
+	@Published private(set) var manualSigningUUIDs: Set<String> = []
+
+	/// Claims `uuid` for a manual signing. Returns false while the queue (or
+	/// another manual signing) is already working on that app.
+	func beginManualSigning(_ uuid: String) -> Bool {
+		guard !isBusy(uuid) else { return false }
+		manualSigningUUIDs.insert(uuid)
+		return true
+	}
+
+	func endManualSigning(_ uuid: String) {
+		manualSigningUUIDs.remove(uuid)
 	}
 
 	/// Drops every job of a run that has not started yet, and says how many.
@@ -582,19 +609,21 @@ final class AutoSignManager: ObservableObject {
 			currentJob = nil
 			completedCount += 1
 
-			// The run this job was part of is told, so its own progress is the
-			// queue's own result rather than a second opinion about it.
-			if let batch = job.batch {
-				BSBulkSign.shared.noteFinished(batch: batch, succeeded: outcome)
-			}
-
 			// A job that re-enqueued itself for its one retry is not over. The
 			// retry intends to keep the card it already has — it said "Trying
 			// once more" — and retiring here ends that card before the retried
 			// job's `ensure` can build the replacement. The two race, and the
 			// user reads it as the island blinking off and on over the same job.
+			// The retry carries the same batch, so the run is told the outcome
+			// once, when the retry finishes — not a premature failure now.
 			if queue.contains(where: { $0.appUUID == job.appUUID && $0.retryCount > job.retryCount }) {
 				continue
+			}
+
+			// The run this job was part of is told, so its own progress is the
+			// queue's own result rather than a second opinion about it.
+			if let batch = job.batch {
+				BSBulkSign.shared.noteFinished(batch: batch, succeeded: outcome)
 			}
 			_retireCard(for: job)
 		}
@@ -836,7 +865,8 @@ final class AutoSignManager: ObservableObject {
 					appIdentifier: job.appIdentifier,
 					appName: job.appName,
 					certificate: job.certificate,
-					options: job.options
+					options: job.options,
+					batch: job.batch
 				)
 				retry.retryCount = job.retryCount + 1
 				// The card stays up for the second attempt, and it says so rather
@@ -1896,26 +1926,11 @@ final class AutoSignManager: ObservableObject {
 	// MARK: - Fetch helpers
 
 	private func _resolveApp(uuid: String) -> (any AppInfoPresentable)? {
-		let signedRequest: NSFetchRequest<Signed> = Signed.fetchRequest()
-		signedRequest.predicate = NSPredicate(format: "uuid == %@", uuid)
-		if let signed = (try? Storage.shared.context.fetch(signedRequest))?.first {
-			return signed
-		}
-
-		let importedRequest: NSFetchRequest<Imported> = Imported.fetchRequest()
-		importedRequest.predicate = NSPredicate(format: "uuid == %@", uuid)
-		if let imported = (try? Storage.shared.context.fetch(importedRequest))?.first {
-			return imported
-		}
-
-		return nil
+		Storage.shared.fetchApp(uuid: uuid)
 	}
 
 	private func _signedApp(uuid: String) -> Signed? {
-		let request: NSFetchRequest<Signed> = Signed.fetchRequest()
-		request.predicate = NSPredicate(format: "uuid == %@", uuid)
-		request.fetchLimit = 1
-		return (try? Storage.shared.context.fetch(request))?.first
+		Storage.shared.fetchSigned(uuid: uuid)
 	}
 
 	private func _signedApps() -> [Signed] {

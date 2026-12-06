@@ -8,6 +8,8 @@
 #include "iconPoc.h"
 #include <dlfcn.h>
 
+static CGColorRef FRCreateCGColorFromHex(void) CF_RETURNS_RETAINED;
+
 #define PrivClass(name) ((Class)objc_lookUpClass(#name))
 
 @interface IFColor : NSObject
@@ -190,66 +192,94 @@
 @end
 
 
-UIImage* iconTest(NSURL *bundleURL) {
+UIImage* iconTest(NSURL *bundleURL, CGFloat scale, UIUserInterfaceStyle systemStyle) {
     static dispatch_once_t onceToken;
+    static BOOL available = NO;
+    static NSLock *lock;
     dispatch_once(&onceToken, ^{
+        lock = [[NSLock alloc] init];
         void* handle = dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY|RTLD_GLOBAL);
-        assert(handle);
+        if (!handle) {
+            return;
+        }
 
-        method_exchangeImplementations(class_getInstanceMethod(PrivClass(ISBundleIcon), @selector(makeResourceProvider)), class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider)));
-        // stop IFBundle from connecting to lsd database
-        method_exchangeImplementations(class_getInstanceMethod(PrivClass(IFBundle), @selector(platform)), class_getInstanceMethod(IFBundleFake.class, @selector(platform)));
+        // Degrade (return nil) rather than crash if a future iOS drops any of
+        // the private pieces this relies on.
+        Method makeProvider = class_getInstanceMethod(PrivClass(ISBundleIcon), @selector(makeResourceProvider));
+        Method makeProviderFake = class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider));
+        Method platform = class_getInstanceMethod(PrivClass(IFBundle), @selector(platform));
+        Method platformFake = class_getInstanceMethod(IFBundleFake.class, @selector(platform));
+        if (!makeProvider || !makeProviderFake ||
+            !PrivClass(ISImageDescriptor) || !PrivClass(ISGenerationRequest) || !PrivClass(IFColor)) {
+            return;
+        }
+
+        method_exchangeImplementations(makeProvider, makeProviderFake);
+        // stop IFBundle from connecting to lsd database (optional: older
+        // systems have no -platform to replace, as before)
+        if (platform && platformFake) {
+            method_exchangeImplementations(platform, platformFake);
+        }
+        available = YES;
     });
-
-//    NSBundle* bundle = [NSBundle bundleWithURL:[docPathUrl URLByAppendingPathComponent:@"me.oatmealdome.DolphiniOS-njb.app"]];
-//    ISBundleIcon* icon = [[PrivClass(ISBundleIcon) alloc] initWithBundleURL:[docPathUrl URLByAppendingPathComponent:@"com.aigch.OpenParsec1.app"]];
-    ISBundleIcon* icon = [[PrivClass(ISBundleIcon) alloc] initWithBundleURL:bundleURL];
-//    ISBundleIcon* icon = [[PrivClass(ISBundleIcon) alloc] initWithBundleURL:[docPathUrl URLByAppendingPathComponent:@"org.mozilla.ios.Firefox.app"]];
-    ISImageDescriptor *descriptor = [PrivClass(ISImageDescriptor) imageDescriptorNamed:@"com.apple.IconServices.ImageDescriptor.HomeScreen"];
-    descriptor.drawBorder = YES;
-    descriptor.ignoreCache = YES;
-    descriptor.scale = UIScreen.mainScreen.scale;
-	descriptor.tintColor =
-		[[PrivClass(IFColor) alloc]
-			initWithCGColor:FRCreateCGColorFromHex()];
-
-    descriptor.variantOptions = 0;
-    // 0 = light mode, 1 = dark mode
-//    descriptor.appearance = 0;
-	NSInteger style =
-		[NSUserDefaults.standardUserDefaults integerForKey:@"Feather.userInterfaceStyle"];
-	NSInteger variant =
-		[NSUserDefaults.standardUserDefaults integerForKey:@"Feather.shouldTintIcons"];
-	NSInteger lightDark =
-		[NSUserDefaults.standardUserDefaults integerForKey:@"Feather.shouldChangeIconsBasedOffStyle"];
-
-	// Resolve "system / unspecified" dynamically
-	if (style == UIUserInterfaceStyleUnspecified) {
-		style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-	}
-
-	// IconServices: 0 = light, 1 = dark
-	descriptor.appearance = 0;
-	if (lightDark == 1) {
-		descriptor.appearance =
-		(style == UIUserInterfaceStyleDark) ? 1 : 0;
-	}
-
-    if (@available(iOS 18.0, *)) {
-        // 0 = normal, 2 = tinted mode, 3 = liquid glass (gray scale)
-		if (@available(iOS 18.2, *)) {
-			descriptor.appearanceVariant = (variant == 0) ? 0 : 2;
-		}
-        descriptor.specialIconOptions = 2;
+    if (!available || !bundleURL) {
+        return nil;
     }
 
-    ISGenerationRequest* request = [[PrivClass(ISGenerationRequest) alloc] init];
-    [request setIcon:(ISConcreteIcon*)icon];
-    [request setImageDescriptor:descriptor];
-    IFImage* ifImage = [request generateImageReturningRecordIdentifiers:nil];
-    CGImageRef imageRef = [ifImage CGImage];
-    return [UIImage imageWithCGImage:imageRef];
+    // IconServices' generation path is not documented as thread-safe, and the
+    // library renders many icons at once while scrolling: one at a time.
+    [lock lock];
+    UIImage *result = nil;
+    @autoreleasepool {
+        ISBundleIcon* icon = [[PrivClass(ISBundleIcon) alloc] initWithBundleURL:bundleURL];
+        ISImageDescriptor *descriptor = [PrivClass(ISImageDescriptor) imageDescriptorNamed:@"com.apple.IconServices.ImageDescriptor.HomeScreen"];
+        descriptor.drawBorder = YES;
+        descriptor.ignoreCache = YES;
+        descriptor.scale = scale;
+        CGColorRef tint = FRCreateCGColorFromHex();
+        descriptor.tintColor = [[PrivClass(IFColor) alloc] initWithCGColor:tint];
+        CGColorRelease(tint);
 
+        descriptor.variantOptions = 0;
+        // 0 = light mode, 1 = dark mode
+        NSInteger style =
+            [NSUserDefaults.standardUserDefaults integerForKey:@"Feather.userInterfaceStyle"];
+        NSInteger variant =
+            [NSUserDefaults.standardUserDefaults integerForKey:@"Feather.shouldTintIcons"];
+        NSInteger lightDark =
+            [NSUserDefaults.standardUserDefaults integerForKey:@"Feather.shouldChangeIconsBasedOffStyle"];
+
+        // Resolve "system / unspecified" from the value the caller read on main.
+        if (style == UIUserInterfaceStyleUnspecified) {
+            style = systemStyle;
+        }
+
+        // IconServices: 0 = light, 1 = dark
+        descriptor.appearance = 0;
+        if (lightDark == 1) {
+            descriptor.appearance =
+            (style == UIUserInterfaceStyleDark) ? 1 : 0;
+        }
+
+        if (@available(iOS 18.0, *)) {
+            // 0 = normal, 2 = tinted mode, 3 = liquid glass (gray scale)
+            if (@available(iOS 18.2, *)) {
+                descriptor.appearanceVariant = (variant == 0) ? 0 : 2;
+            }
+            descriptor.specialIconOptions = 2;
+        }
+
+        ISGenerationRequest* request = [[PrivClass(ISGenerationRequest) alloc] init];
+        [request setIcon:(ISConcreteIcon*)icon];
+        [request setImageDescriptor:descriptor];
+        IFImage* ifImage = [request generateImageReturningRecordIdentifiers:nil];
+        CGImageRef imageRef = [ifImage CGImage];
+        if (imageRef) {
+            result = [UIImage imageWithCGImage:imageRef];
+        }
+    }
+    [lock unlock];
+    return result;
 }
 
 static CGColorRef FRCreateCGColorFromHex(void) {
@@ -258,7 +288,7 @@ static CGColorRef FRCreateCGColorFromHex(void) {
 			stringForKey:@"Feather.userTintColor"];
 
 	if (hex.length == 0) {
-		return UIColor.systemGreenColor.CGColor;
+		return CGColorRetain(UIColor.systemGreenColor.CGColor);
 	}
 
 	NSString *sanitized =
@@ -281,8 +311,9 @@ static CGColorRef FRCreateCGColorFromHex(void) {
 		b = ((rgb & 0x0000FF00) >> 8)  / 255.0;
 		a = (rgb & 0x000000FF) / 255.0;
 	} else {
-		return UIColor.systemGreenColor.CGColor;
+		return CGColorRetain(UIColor.systemGreenColor.CGColor);
 	}
 
-	return [UIColor colorWithRed:r green:g blue:b alpha:a].CGColor;
+	UIColor *color = [UIColor colorWithRed:r green:g blue:b alpha:a];
+	return CGColorRetain(color.CGColor);
 }
