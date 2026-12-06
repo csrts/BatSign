@@ -258,12 +258,17 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		id: String,
 		identifier: String?
 	) {
-		guard !BSBulkSign.shared.isWaiting(for: id) else {
+		// A download started by an outside link (batsign://install/…) is never
+		// signed or installed on its own: it is held in the tray, whatever the
+		// mode, until the person confirms it.
+		let mustConfirm = BSPendingSign.shared.takeConfirmationHold(forTransfer: _transferID ?? _download?.id)
+
+		guard mustConfirm || !BSBulkSign.shared.isWaiting(for: id) else {
 			_enqueueOrFail(uuid: uuid, reason: reason, name: name, id: id)
 			return
 		}
 
-		if BSPendingSign.shared.collect(uuid: uuid, name: name, identifier: identifier) {
+		if BSPendingSign.shared.collect(uuid: uuid, name: name, identifier: identifier, force: mustConfirm) {
 			// The transfer's journal entry goes with this decision, and it has
 			// to: the journal exists to finish jobs at the next launch, and a
 			// package held for a confirmation is a job the person has *paused*,

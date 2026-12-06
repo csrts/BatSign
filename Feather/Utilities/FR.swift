@@ -248,6 +248,27 @@ import IDeviceSwift
 		}
 	}
 	
+	/// The app a callback template points at, for the confirmation: its scheme
+	/// (and host, when it has one), read without substituting anything.
+	private static func _callbackDestination(of template: String) -> String {
+		guard let schemeEnd = template.range(of: ":") else {
+			return .localized("an unknown app")
+		}
+		let scheme = String(template[..<schemeEnd.lowerBound])
+		guard !scheme.isEmpty, scheme.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) }) else {
+			return .localized("an unknown app")
+		}
+		var rest = template[schemeEnd.upperBound...]
+		if rest.hasPrefix("//") {
+			rest = rest.dropFirst(2)
+			let host = rest.prefix { !"/?#".contains($0) }
+			if !host.isEmpty, !host.contains("$(") {
+				return "\(scheme)://\(host)"
+			}
+		}
+		return "\(scheme)://"
+	}
+
 	static func exportCertificateAndOpenUrl(using template: String) {
 		// Helper that performs the export for a given certificate
 		func performExport(for certificate: CertificatePair) {
@@ -295,7 +316,20 @@ import IDeviceSwift
 				}
 				
 				let selectAction = UIAlertAction(title: title, style: .default) { _ in
-					performExport(for: cert)
+					// The callback receives the private key *and* its password, and
+					// the URL that asked for it can come from anywhere — so the
+					// destination is named and the send is confirmed explicitly.
+					let send = UIAlertAction(title: .localized("Send"), style: .destructive) { _ in
+						performExport(for: cert)
+					}
+					UIAlertController.showAlertWithCancel(
+						title: .localized("Send Certificate?"),
+						message: .localized(
+							"“%@” will receive this certificate’s private key and password. Anyone who has them can sign apps as you. Only continue if you started this from an app you trust.",
+							arguments: FR._callbackDestination(of: template)
+						),
+						actions: [send]
+					)
 				}
 				selectionActions.append(selectAction)
 			}

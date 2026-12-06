@@ -1039,29 +1039,38 @@ struct FeatherApp: App {
 					return
 				}
 				
-				let generator = UINotificationFeedbackGenerator()
-				generator.prepare()
-				
-				guard
-					let p12URL = FileManager.default.decodeAndWrite(base64: p12Base64, pathComponent: ".p12"),
-					let provisionURL = FileManager.default.decodeAndWrite(base64: provisionBase64, pathComponent: ".mobileprovision"),
-					FR.checkPasswordForCertificate(for: p12URL, with: password, using: provisionURL)
-				else {
-					generator.notificationOccurred(.error)
-					return
-				}
-				
-				FR.handleCertificateFiles(
-					p12URL: p12URL,
-					provisionURL: provisionURL,
-					p12Password: password
-				) { error in
-					if let error = error {
-						UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
-					} else {
-						generator.notificationOccurred(.success)
+				// Any web page or app can open this URL, so nothing is imported
+				// until the person says so.
+				let importAction = UIAlertAction(title: .localized("Import"), style: .default) { _ in
+					let generator = UINotificationFeedbackGenerator()
+					generator.prepare()
+					
+					guard
+						let p12URL = FileManager.default.decodeAndWrite(base64: p12Base64, pathComponent: ".p12"),
+						let provisionURL = FileManager.default.decodeAndWrite(base64: provisionBase64, pathComponent: ".mobileprovision"),
+						FR.checkPasswordForCertificate(for: p12URL, with: password, using: provisionURL)
+					else {
+						generator.notificationOccurred(.error)
+						return
+					}
+					
+					FR.handleCertificateFiles(
+						p12URL: p12URL,
+						provisionURL: provisionURL,
+						p12Password: password
+					) { error in
+						if let error = error {
+							UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
+						} else {
+							generator.notificationOccurred(.success)
+						}
 					}
 				}
+				UIAlertController.showAlertWithCancel(
+					title: .localized("Import Certificate?"),
+					message: .localized("A link opened BatSign and wants to import a signing certificate. Only import it if you trust where the link came from."),
+					actions: [importAction]
+				)
 				
 				return
 			}
@@ -1091,7 +1100,24 @@ struct FeatherApp: App {
 				let fullPath = url.validatedScheme(after: "/install/"),
 				let downloadURL = URL(string: fullPath)
 			{
-				_ = DownloadManager.shared.startDownload(from: downloadURL)
+				// Opened from outside (any web page can do this): the download is
+				// confirmed first, and the app it brings is then held in the
+				// pending tray — never signed or installed without a second,
+				// explicit confirmation.
+				let downloadAction = UIAlertAction(title: .localized("Download"), style: .default) { _ in
+					let transferID = UUID().uuidString
+					BSPendingSign.shared.requireConfirmation(forTransfer: transferID)
+					let download = DownloadManager.shared.startDownload(from: downloadURL, id: transferID)
+					if download.id != transferID {
+						// An existing transfer for the same URL was resumed instead.
+						BSPendingSign.shared.requireConfirmation(forTransfer: download.id)
+					}
+				}
+				UIAlertController.showAlertWithCancel(
+					title: .localized("Download App?"),
+					message: .localized("A link opened BatSign and wants to download an app from:\n%@\n\nIt will be added to your Library and will not be signed or installed until you confirm.", arguments: downloadURL.absoluteString),
+					actions: [downloadAction]
+				)
 			}
 		} else {
 			if url.pathExtension == "ipa" || url.pathExtension == "tipa" {
