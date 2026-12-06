@@ -123,7 +123,7 @@ struct BSStoryCard: View {
 		if let category = app.category?.trimmingCharacters(in: .whitespacesAndNewlines), !category.isEmpty {
 			return category
 		}
-		return "TODAY"
+		return .localized("TODAY")
 	}
 
 	private var summary: String {
@@ -268,7 +268,7 @@ struct BSStoryCard: View {
 				Text(app.currentName)
 					.font(.system(size: 15, weight: .semibold))
 					.lineLimit(1)
-				Text(app.developer ?? repository.name ?? source.name ?? "App")
+				Text(app.developer ?? repository.name ?? source.name ?? .localized("App"))
 					.font(.system(size: 13))
 					.foregroundStyle(BSStore.secondary)
 					.lineLimit(1)
@@ -392,7 +392,7 @@ struct BSStoreRow: View {
 		if let developer = app.developer?.trimmingCharacters(in: .whitespacesAndNewlines), !developer.isEmpty {
 			return developer
 		}
-		return repository.name ?? storedSource.name ?? "App"
+		return repository.name ?? storedSource.name ?? .localized("App")
 	}
 }
 
@@ -481,11 +481,11 @@ enum BSPillState: Equatable {
 	/// from the word rather than from a fixed frame.
 	var label: String {
 		switch self {
-		case .get: return "GET"
+		case .get: return .localized("GET")
 		case .signing: return ""
 		case .installing: return ""
 		case .downloading: return ""
-		case .open: return "OPEN"
+		case .open: return .localized("OPEN")
 		case .unavailable: return ""
 		}
 	}
@@ -713,7 +713,7 @@ struct BSGetPill: View {
 				.frame(width: _ringBoxWidth, height: _height)
 		case .installing(let fraction):
 			if fraction >= 0.999 {
-				_label("INSTALL")
+				_label(.localized("INSTALL"))
 			} else {
 				BSProgressRing(fraction: fraction, size: _ringSide, lineWidth: 2.4, showsStop: false)
 					.frame(width: _ringBoxWidth, height: _height)

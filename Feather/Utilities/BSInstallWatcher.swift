@@ -634,7 +634,7 @@ final class BSInstallWatcher {
 				appID: watch.identifier,
 				appName: watch.name.isEmpty ? "App" : watch.name,
 				phase: .installing,
-				detail: "Installing…",
+				detail: .localized("Installing…"),
 				mode: AutoSignManager.installMode
 			)
 		}
@@ -713,7 +713,7 @@ final class BSInstallWatcher {
 			appID: identifier,
 			appName: name,
 			phase: .installing,
-			detail: "Finishing…",
+			detail: .localized("Finishing…"),
 			mode: AutoSignManager.installMode
 		)
 		_scheduleInstallEnd(identifier)
@@ -1006,7 +1006,7 @@ final class BSInstallWatcher {
 					phase: .installing,
 					appName: name,
 					progress: fraction ?? 0,
-					detail: fraction == nil ? "Finishing…" : "Installing…",
+					detail: fraction == nil ? String.localized("Finishing…") : String.localized("Installing…"),
 					appID: record.identifier,
 					mode: AutoSignManager.installMode
 				)
@@ -1062,7 +1062,7 @@ final class BSInstallWatcher {
 				phase: .installing,
 				appName: name,
 				progress: fraction ?? 0,
-				detail: fraction == nil ? "Finishing…" : "Installing…",
+				detail: fraction == nil ? String.localized("Finishing…") : String.localized("Installing…"),
 				appID: record.identifier,
 				mode: AutoSignManager.installMode
 			)
@@ -1109,7 +1109,7 @@ final class BSInstallWatcher {
 				appID: record.identifier,
 				appName: name,
 				phase: .installing,
-				detail: "Installing…",
+				detail: .localized("Installing…"),
 				mode: AutoSignManager.installMode
 			)
 			start()
@@ -1164,13 +1164,13 @@ final class BSInstallWatcher {
 		// A landing ends every offer to finish this app's install: cards asking the
 		// user to confirm an install that has already happened are worse than none.
 		AutoUpdateManager.shared.removeInstallNotifications(for: identifier)
-		ActivityLog.shared.log(.installed, app: name, detail: "Installed on this iPhone")
+		ActivityLog.shared.log(.installed, app: name, detail: .localized("Installed on this iPhone"))
 		// The card is finished by identifier, so a card that belongs to another job
 		// — or to a later install of the same app — is left alone.
 		LiveStatus.finish(
 			success: true,
 			appName: name,
-			detail: "Installed on this iPhone",
+			detail: .localized("Installed on this iPhone"),
 			appID: identifier
 		)
 		// And whatever card the finale above could not reach — a card whose
@@ -1340,7 +1340,7 @@ final class BSInstallWatcher {
 				phase: .installing,
 				appName: name,
 				progress: fraction ?? 1,
-				detail: fraction == nil ? "Finishing…" : "Installing…",
+				detail: fraction == nil ? String.localized("Finishing…") : String.localized("Installing…"),
 				appID: identifier,
 				mode: AutoSignManager.installMode
 			)
@@ -1366,7 +1366,7 @@ final class BSInstallWatcher {
 				phase: .installing,
 				appName: name,
 				progress: 1,
-				detail: "Finishing…",
+				detail: .localized("Finishing…"),
 				appID: identifier,
 				mode: AutoSignManager.installMode
 			)

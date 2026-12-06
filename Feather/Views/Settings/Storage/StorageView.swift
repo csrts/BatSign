@@ -37,6 +37,15 @@ struct StorageView: View {
 		case certificates = "Certificates"
 		case installed = "Installed Apps"
 		case imports = "Imported Apps"
+
+		var title: String {
+			switch self {
+			case .archives: return .localized("Archives")
+			case .certificates: return .localized("Certificates")
+			case .installed: return .localized("Installed Apps")
+			case .imports: return .localized("Imported Apps")
+			}
+		}
 	}
 
 	var body: some View {
@@ -45,7 +54,7 @@ struct StorageView: View {
 				NBSection(.localized("Usage")) {
 					ForEach(Category.allCases, id: \.self) { category in
 						HStack {
-							Label(category.rawValue, systemImage: _icon(for: category))
+							Label(category.title, systemImage: _icon(for: category))
 							Spacer()
 							Text(verbatim: (_sizes[category] ?? 0).formattedByteCount)
 								.font(.footnote.weight(.semibold).monospacedDigit())

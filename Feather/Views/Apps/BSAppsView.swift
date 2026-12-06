@@ -18,7 +18,7 @@ import NimbleViews
 struct BSAppsView: View {
 	/// The tab it is standing in. The list is the same one; only the heading
 	/// differs, so search and the catalogue can never show different rows.
-	var title: String = "Apps"
+	var title: String = .localized("Apps")
 
 	@StateObject private var _viewModel = SourcesViewModel.shared
 
@@ -78,8 +78,8 @@ struct BSAppsView: View {
 					ScrollView {
 						WSEmptyState(
 							icon: "square.grid.2x2",
-							title: "No Apps Yet",
-							message: "Add a source and its apps will show up here."
+							title: .localized("No Apps Yet"),
+							message: .localized("Add a source and its apps will show up here.")
 						)
 						.padding(.horizontal, 16)
 						.padding(.top, 40)
@@ -88,8 +88,8 @@ struct BSAppsView: View {
 					ScrollView {
 						WSEmptyState(
 							icon: "magnifyingglass",
-							title: "No Matches",
-							message: "No app matches “\(_query)”."
+							title: .localized("No Matches"),
+							message: String(localized: "No app matches “\(_query)”.")
 						)
 						.padding(.horizontal, 16)
 						.padding(.top, 40)

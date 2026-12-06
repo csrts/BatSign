@@ -148,8 +148,8 @@ final class AutoSignManager: ObservableObject {
 	/// say.
 	func announceInstallLanded(name: String, identifier: String) {
 		announce(
-			title: "Installed \(name)",
-			body: "The app is ready on your home screen.",
+			title: String(localized: "Installed \(name)"),
+			body: .localized("The app is ready on your home screen."),
 			identifier: "signos.installed.\(identifier)"
 		)
 	}
@@ -159,7 +159,7 @@ final class AutoSignManager: ObservableObject {
 		lastErrorMessage = message
 		ActivityLog.shared.log(.failed, app: name, detail: message)
 		announce(
-			title: "Couldn't Install \(name)",
+			title: String(localized: "Couldn't Install \(name)"),
 			body: message,
 			identifier: "signos.failed.\(identifier)",
 			isFailure: true
@@ -180,7 +180,7 @@ final class AutoSignManager: ObservableObject {
 		lastErrorMessage = message
 		ActivityLog.shared.log(.failed, app: name, detail: message)
 		announce(
-			title: "Couldn't Download \(name)",
+			title: String(localized: "Couldn't Download \(name)"),
 			body: message,
 			identifier: "signos.downloadfailed.\(identifier)",
 			isFailure: true
@@ -206,7 +206,7 @@ final class AutoSignManager: ObservableObject {
 	func announceDownloadRefused(name: String, identifier: String, message: String) {
 		ActivityLog.shared.log(.downloaded, app: name, detail: message)
 		announce(
-			title: "\(name) Is Ready to Sign",
+			title: String(localized: "\(name) Is Ready to Sign"),
 			body: message,
 			identifier: "signos.sign.refused.\(identifier)",
 			isFailure: false
@@ -243,7 +243,7 @@ final class AutoSignManager: ObservableObject {
 		_shownOutcomes.append(outcome)
 
 		let alert = UIAlertController(title: outcome.title, message: outcome.message, preferredStyle: .alert)
-		alert.addAction(UIAlertAction(title: "OK", style: .cancel) { [weak self] _ in
+		alert.addAction(UIAlertAction(title: .localized("OK"), style: .cancel) { [weak self] _ in
 			Task { @MainActor in
 				guard let self else { return }
 				// Only if it is still the same news: a later outcome may have
@@ -635,7 +635,7 @@ final class AutoSignManager: ObservableObject {
 			LiveStatus.finish(
 				success: false,
 				appName: job.appName ?? "App",
-				detail: "The app to sign is no longer in the Library",
+				detail: .localized("The app to sign is no longer in the Library"),
 				appID: job.appIdentifier ?? ""
 			)
 			return
@@ -645,7 +645,7 @@ final class AutoSignManager: ObservableObject {
 		let certificate = job.certificate ?? _certificate(for: app, options: options)
 
 		if certificate == nil && options.signingOption == .default {
-			let reason = "No valid certificate available for automatic signing."
+			let reason = String.localized("No valid certificate available for automatic signing.")
 			lastErrorMessage = reason
 			// The failure is written down as well as announced. Every other way a job
 			// can end leaves a line in the timeline; this one left nothing, so an
@@ -660,8 +660,8 @@ final class AutoSignManager: ObservableObject {
 			// sign is the job the user most needs told about, and "it downloaded
 			// and then nothing happened" is what its silence is called.
 			announce(
-				title: "Couldn't Sign \(job.appName ?? app.name ?? "App")",
-				body: "No certificate is available for automatic signing. Import a certificate in Settings, then sign it again.",
+				title: String(localized: "Couldn't Sign \(job.appName ?? app.name ?? "App")"),
+				body: .localized("No certificate is available for automatic signing. Import a certificate in Settings, then sign it again."),
 				identifier: "signos.sign.failed.\(job.appUUID)",
 				isFailure: true
 			)
@@ -672,7 +672,7 @@ final class AutoSignManager: ObservableObject {
 			LiveStatus.finish(
 				success: false,
 				appName: job.appName ?? app.name ?? "App",
-				detail: "No certificate available",
+				detail: .localized("No certificate available"),
 				appID: job.appIdentifier ?? app.identifier
 			)
 			return
@@ -696,13 +696,13 @@ final class AutoSignManager: ObservableObject {
 		switch job.reason {
 		case .renewal:
 			phase = .updating
-			phaseDetail = "Renewing the signature"
+			phaseDetail = .localized("Renewing the signature")
 		case .autoUpdate:
 			phase = .updating
-			phaseDetail = "Signing the update"
+			phaseDetail = .localized("Signing the update")
 		case .autoSign:
 			phase = .signing
-			phaseDetail = "Signing…"
+			phaseDetail = .localized("Signing…")
 		}			// A job that is one app of a run tells the card so before it addresses
 			// it. The run's apps are one thing on the island — one card, retargeted
 			// as each app starts, which is the difference between a card that walks
@@ -798,7 +798,7 @@ final class AutoSignManager: ObservableObject {
 					phase: phase,
 					appName: job.appName ?? app.name ?? "App",
 					progress: 0,
-					detail: "Trying once more",
+					detail: .localized("Trying once more"),
 					progressKnown: false,
 					force: true,
 					appID: job.appIdentifier ?? app.identifier
@@ -808,8 +808,8 @@ final class AutoSignManager: ObservableObject {
 			}
 
 			AutoUpdateManager.shared.notify(
-				title: "Couldn't Install \(job.appName ?? "App")",
-				body: "Open BatSign and try again.",
+				title: String(localized: "Couldn't Install \(job.appName ?? "App")"),
+				body: .localized("Open BatSign and try again."),
 				identifier: "signos.failed.\(job.appUUID)"
 			)
 			// The job is over and it did not do what the card said it was doing.
@@ -829,7 +829,7 @@ final class AutoSignManager: ObservableObject {
 			LiveStatus.finish(
 				success: false,
 				appName: job.appName ?? app.name ?? "App",
-				detail: "The signed app has no identity to install",
+				detail: .localized("The signed app has no identity to install"),
 				appID: ""
 			)
 			return
@@ -856,11 +856,11 @@ final class AutoSignManager: ObservableObject {
 			}
 		}
 		guard let newest = signedApps.max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }) else {
-			lastErrorMessage = "Signing did not produce a new app entry."
+			lastErrorMessage = .localized("Signing did not produce a new app entry.")
 			LiveStatus.finish(
 				success: false,
 				appName: job.appName ?? app.name ?? "App",
-				detail: "Signing did not produce an app to install",
+				detail: .localized("Signing did not produce an app to install"),
 				appID: identifier
 			)
 			return
@@ -972,8 +972,8 @@ final class AutoSignManager: ObservableObject {
 			let state = UIDevice.current.batteryState
 			guard state == .charging || state == .full else {
 				AutoUpdateManager.shared.notify(
-					title: "\(app.name ?? "App") is waiting for power",
-					body: "Connect your device to a charger to finish installing.",
+					title: String(localized: "\(app.name ?? "App") is waiting for power"),
+					body: .localized("Connect your device to a charger to finish installing."),
 					identifier: "signos.charging.\(app.uuid ?? UUID().uuidString)"
 				)
 				return false
@@ -990,7 +990,7 @@ final class AutoSignManager: ObservableObject {
 			appID: app.identifier ?? "",
 			appName: app.name ?? "App",
 			phase: .installing,
-			detail: _cardDetail(method == 1 ? "Installing over the tunnel" : "Handing the package to iOS", batch),
+			detail: _cardDetail(method == 1 ? String.localized("Installing over the tunnel") : String.localized("Handing the package to iOS"), batch),
 			mode: Self.installMode,
 			queued: batch?.remaining
 		)
@@ -1050,7 +1050,7 @@ final class AutoSignManager: ObservableObject {
 			announceInstallLanded(name: app.name ?? "App", identifier: landingIdentifier)
 		}
 		BSInstallWatcher.shared.cancel(app.identifier)
-		LiveStatus.finish(success: true, appName: app.name ?? "App", detail: "Installed over the pairing tunnel", appID: app.identifier)
+		LiveStatus.finish(success: true, appName: app.name ?? "App", detail: .localized("Installed over the pairing tunnel"), appID: app.identifier)
 	}
 
 	/// How this job is being packaged, in the words the setting uses.
@@ -1155,7 +1155,7 @@ final class AutoSignManager: ObservableObject {
 		ActivityLog.shared.log(
 			.installed,
 			app: app.name ?? "App",
-			detail: isForeground ? "install prompt asked for" : "install prompt asked for in the background"
+			detail: isForeground ? String.localized("install prompt asked for") : String.localized("install prompt asked for in the background")
 		)
 
 		// Nothing is posted from here. The notification is the last resort, and the
@@ -1173,7 +1173,7 @@ final class AutoSignManager: ObservableObject {
 			appID: app.identifier ?? "",
 			appName: app.name ?? "App",
 			phase: .installing,
-			detail: "Installing…",
+			detail: .localized("Installing…"),
 			mode: Self.installMode
 		)
 	}
@@ -1258,7 +1258,7 @@ final class AutoSignManager: ObservableObject {
 				phase: .downloading,
 				appName: download.cardName,
 				progress: moving ? download.transferProgress : 0,
-				detail: moving ? DownloadManager.transferDetail(download) : "Reconnecting…",
+				detail: moving ? DownloadManager.transferDetail(download) : .localized("Reconnecting…"),
 				queued: max(DownloadManager.shared.downloads.count - 1, 0),
 				progressKnown: moving && total > 0,
 				force: true,
@@ -1398,7 +1398,7 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 		Self.handOffLog.notice("install: hand-off asked again (\(pending.app.name ?? "App", privacy: .public))")
-		ActivityLog.shared.log(.installed, app: pending.app.name ?? "App", detail: "install prompt offered again")
+		ActivityLog.shared.log(.installed, app: pending.app.name ?? "App", detail: .localized("install prompt offered again"))
 	}
 
 	/// Every offer has been made and the system has still said nothing.
@@ -1437,13 +1437,13 @@ final class AutoSignManager: ObservableObject {
 		let name = pending.app.name ?? "App"
 		if canPresentAlert {
 			reportInstallOutcome(
-				title: "\(name) is ready",
-				message: "BatSign never saw Apple's install prompt. Check your Home Screen — if \(name) is not there, open the Library and tap Install."
+				title: String(localized: "\(name) is ready"),
+				message: String(localized: "BatSign never saw Apple's install prompt. Check your Home Screen — if \(name) is not there, open the Library and tap Install.")
 			)
 		} else {
 			AutoUpdateManager.shared.notify(
-				title: "\(name) is ready",
-				body: "Tap to finish installing it.",
+				title: String(localized: "\(name) is ready"),
+				body: .localized("Tap to finish installing it."),
 				identifier: "signos.install.\(pending.app.uuid ?? UUID().uuidString)",
 				category: "SIGNOS_INSTALL"
 			)
@@ -1452,8 +1452,8 @@ final class AutoSignManager: ObservableObject {
 			// appeared, so someone looking at BatSign would otherwise see a card
 			// saying "Tap the notification" beside no notification at all.
 			reportInstallOutcome(
-				title: "\(name) is ready",
-				message: "Tap the notification to finish installing it, if it is not on your Home Screen already."
+				title: String(localized: "\(name) is ready"),
+				message: .localized("Tap the notification to finish installing it, if it is not on your Home Screen already.")
 			)
 		}
 
@@ -1461,14 +1461,14 @@ final class AutoSignManager: ObservableObject {
 			appID: pending.app.identifier ?? "",
 			appName: name,
 			phase: .installing,
-			detail: canPresentAlert ? "Install it from the Library" : "Tap the notification to finish",
+			detail: canPresentAlert ? String.localized("Install it from the Library") : String.localized("Tap the notification to finish"),
 			mode: Self.installMode
 		)
 
 		Self.handOffLog.notice(
 			"install: hand-off unanswered after every offer — telling the user (\(name, privacy: .public))"
 		)
-		ActivityLog.shared.log(.installed, app: name, detail: "install prompt never answered")
+		ActivityLog.shared.log(.installed, app: name, detail: .localized("install prompt never answered"))
 	}
 
 	/// Let go of the install server and the hold that keeps it answering.
@@ -1544,7 +1544,7 @@ final class AutoSignManager: ObservableObject {
 		if let pending = _pendingHandOff {
 			_pendingHandOff = nil
 			guard await UIApplication.shared.open(pending.url) else { return }
-			ActivityLog.shared.log(.installed, app: pending.app.name ?? "App", detail: "install prompt shown")
+			ActivityLog.shared.log(.installed, app: pending.app.name ?? "App", detail: .localized("install prompt shown"))
 			if let identifier = pending.app.identifier {
 				BSInstallWatcher.shared.follow(
 					identifier,

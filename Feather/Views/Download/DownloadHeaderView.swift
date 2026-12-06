@@ -90,7 +90,7 @@ struct DownloadItemView: View {
 
 			HStack(spacing: 6) {
 				if totalBytes > 0 {
-					Text(verbatim: "\(bytesDownloaded.formattedByteCount) of \(totalBytes.formattedByteCount)")
+					Text(verbatim: String(localized: "\(bytesDownloaded.formattedByteCount) of \(totalBytes.formattedByteCount)"))
 				}
 				if !_speedText.isEmpty {
 					Text(verbatim: "• \(_speedText)")

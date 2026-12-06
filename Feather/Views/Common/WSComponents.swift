@@ -199,7 +199,7 @@ extension Double {
 	var formattedEta: String {
 		guard self.isFinite, self > 0 else { return "" }
 		let seconds = Int(self)
-		if seconds < 60 { return "\(seconds)s left" }
-		return "\(seconds / 60)m \(seconds % 60)s left"
+		if seconds < 60 { return String(localized: "\(seconds)s left") }
+		return String(localized: "\(seconds / 60)m \(seconds % 60)s left")
 	}
 }

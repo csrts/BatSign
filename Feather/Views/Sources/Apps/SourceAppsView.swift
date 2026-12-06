@@ -104,10 +104,10 @@ struct SourceAppsView: View {
 				ScrollView {
 					WSEmptyState(
 						icon: "square.grid.2x2",
-						title: _searchText.isEmpty ? "No Apps" : "No Matches",
+						title: _searchText.isEmpty ? String.localized("No Apps") : String.localized("No Matches"),
 						message: _searchText.isEmpty
-							? "This source has not published any apps yet."
-							: "No app matches “\(_searchText)”."
+							? String.localized("This source has not published any apps yet.")
+							: String(localized: "No app matches “\(_searchText)”.")
 					)
 					.padding(.horizontal, 16)
 					.padding(.top, 40)
@@ -260,7 +260,7 @@ extension SourceAppsView {
 	}
 
 	private var _bulkTitle: String {
-		_selection.count == 1 ? "Download & Sign 1 App" : "Download & Sign \(_selection.count) Apps"
+		_selection.count == 1 ? .localized("Download & Sign 1 App") : String(localized: "Download & Sign \(_selection.count) Apps")
 	}
 
 	/// One run: every picked app is fetched and signed, one after another.

@@ -96,7 +96,7 @@ struct WSLockView: View {
 		}
 
 		_isAuthenticating = true
-		context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock BatSign") { success, _ in
+		context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: .localized("Unlock BatSign")) { success, _ in
 			DispatchQueue.main.async {
 				_isAuthenticating = false
 				if success {

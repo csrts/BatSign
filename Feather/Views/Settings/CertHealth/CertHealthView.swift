@@ -122,7 +122,7 @@ extension CertHealthView {
 			)
 
 			VStack(alignment: .leading, spacing: 3) {
-				Text(cert.nickname ?? "Certificate")
+				Text(cert.nickname ?? .localized("Certificate"))
 					.font(.body.weight(.semibold))
 					.lineLimit(1)
 
@@ -184,7 +184,7 @@ extension CertHealthView {
 
 	private func _appCount(_ cert: CertificatePair) -> String {
 		let count = _signedApps.filter { $0.certificate == cert }.count
-		return count == 1 ? "1 app uses this" : "\(count) apps use this"
+		return count == 1 ? .localized("1 app uses this") : String(localized: "\(count) apps use this")
 	}
 
 	private var _bestCertificate: CertificatePair? {

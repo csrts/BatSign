@@ -11,11 +11,11 @@ import SwiftUI
 struct AppearanceTintColorView: View {
 	@AppStorage("Feather.userTintColor") private var _selectedColorHex: String = "#848ef9"
 	private let _tintOptions: [(name: String, hex: String)] = [
-		("Default", 		"#848ef9"),
+		(String.localized("Default"), 		"#848ef9"),
 		("V2", 				"#B496DC"),
-		("Berry",   		"#ff7a83"),
-		("Cool Blue", 		"#4161F1"),
-		("Fuchsia", 		"#FF00FF"),
+		(String.localized("Berry"),   		"#ff7a83"),
+		(String.localized("Cool Blue"), 		"#4161F1"),
+		(String.localized("Fuchsia"), 		"#FF00FF"),
 		("Protokolle", 		"#4CD964"),
 		("Aidoku", 			"#FF2D55"),
 		("Clock", 			"#FF9500"),

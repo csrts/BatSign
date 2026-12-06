@@ -31,7 +31,7 @@ struct BSSourcesView: View {
 	@State private var _refreshDates: [String: Date] = UserDefaults.standard.dictionary(forKey: "BatSign.sourceRefreshDates") as? [String: Date] ?? [:]
 
 	private var _countText: String {
-		_sources.count == 1 ? "1 source" : "\(_sources.count) sources"
+		_sources.count == 1 ? .localized("1 source") : String(localized: "\(_sources.count) sources")
 	}
 
 	var body: some View {
@@ -124,7 +124,7 @@ extension BSSourcesView {
 			WSAppIcon(url: source.iconURL, size: 46, cornerRadius: 10.5)
 
 			VStack(alignment: .leading, spacing: 2) {
-				Text(source.name ?? "Source")
+				Text(source.name ?? .localized("Source"))
 					.font(.system(size: 17, weight: .semibold))
 					.foregroundStyle(.primary)
 					.lineLimit(1)
@@ -152,14 +152,14 @@ extension BSSourcesView {
 
 		let base: String
 		if let count {
-			base = count == 1 ? "1 app" : "\(count) apps"
+			base = count == 1 ? .localized("1 app") : String(localized: "\(count) apps")
 		} else if !_viewModel.isFinished {
-			return "Refreshing…"
+			return .localized("Refreshing…")
 		} else {
-			return "Couldn't refresh"
+			return .localized("Couldn't refresh")
 		}
 
-		let suffix = autoOff ? " • Auto-Updates Off" : ""
+		let suffix = autoOff ? " • " + String.localized("Auto-Updates Off") : ""
 		if let last = _refreshDates[source.identifier ?? ""] {
 			return "\(base) • \(last.formatted(.relative(presentation: .named)))\(suffix)"
 		}

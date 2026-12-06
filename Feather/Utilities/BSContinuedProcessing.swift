@@ -166,7 +166,7 @@ final class BSContinuedProcessing {
 
 	private struct Desired {
 		var title: String = "BatSign"
-		var subtitle: String = "Working"
+		var subtitle: String = .localized("Working")
 		/// Nil while the phase has no fraction of its own.
 		var progress: Double?
 		/// Whether the app is still holding the process up for this job. The

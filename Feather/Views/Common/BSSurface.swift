@@ -73,7 +73,7 @@ enum BSGlassLevel: Double, CaseIterable, Identifiable {
 		case .fullyTinted: return .localized("Fully Tinted")
 		case .tinted: return .localized("Tinted")
 		case .standard: return .localized("Default")
-		case .clear: return .localized("Clear")
+		case .clear: return .localized("Clear (Liquid Glass)")
 		case .ultraClear: return .localized("Ultra Clear")
 		}
 	}

@@ -213,7 +213,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 						let identifier = autoIdentifier,
 						AutoUpdateManager.shared.isAutoUpdateEnabled(for: identifier)
 					else {
-						_autoSignRefused(name: cardName, id: cardID, reason: "Automatic signing is off for this app.")
+						_autoSignRefused(name: cardName, id: cardID, reason: .localized("Automatic signing is off for this app."))
 						return
 					}
 					// Named as an update, not an import: this is the half of the
@@ -276,7 +276,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 			LiveStatus.finish(
 				success: true,
 				appName: name,
-				detail: "Waiting for you to sign",
+				detail: .localized("Waiting for you to sign"),
 				appID: id
 			)
 			return
@@ -302,7 +302,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 				force: true
 			)
 			if !queued {
-				BSBulkSign.shared.markFailed(claim.itemID, reason: "It could not be queued for signing")
+				BSBulkSign.shared.markFailed(claim.itemID, reason: .localized("It could not be queued for signing"))
 			}
 			return
 		}
@@ -313,9 +313,9 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		if AutoSignManager.shared.isAutoSignEnabled {
 			// The toggle is on and the queue still refused, which means the
 			// Library row this hand-off just wrote could not be read back.
-			detail = "The app was imported but could not be queued for signing. Open BatSign and sign it from your Library."
+			detail = .localized("The app was imported but could not be queued for signing. Open BatSign and sign it from your Library.")
 		} else {
-			detail = "Automatic signing is turned off. Sign \(name) from your Library to install it."
+			detail = String(localized: "Automatic signing is turned off. Sign \(name) from your Library to install it.")
 		}
 		_autoSignRefused(name: name, id: id, reason: detail)
 	}
@@ -582,13 +582,13 @@ private enum ImportedFileHandlerError: Error, LocalizedError {
 	var errorDescription: String? {
 		switch self {
 		case .payloadNotFound:
-			"The package has no Payload folder — it is not an app."
+			String(localized: "The package has no Payload folder — it is not an app.")
 		case .appNotFound:
-			"The package has no app inside its Payload folder."
+			String(localized: "The package has no app inside its Payload folder.")
 		case .unsafeArchiveEntry(let entry):
-			"The package tries to write outside its own folder (\(entry)), so it was refused."
+			String(localized: "The package tries to write outside its own folder (\(entry)), so it was refused.")
 		case .unreadablePackage(let name):
-			"‘\(name)’ could not be opened — the file is not a valid app package."
+			String(localized: "‘\(name)’ could not be opened — the file is not a valid app package.")
 		}
 	}
 }
