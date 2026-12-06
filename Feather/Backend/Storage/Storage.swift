@@ -31,6 +31,7 @@ final class Storage: ObservableObject {
 	private let _stateLock = NSLock()
 	private var _storeState: StoreState = .deferred
 	private var _unlockObserver: NSObjectProtocol?
+	private var _activeObserver: NSObjectProtocol?
 
 	/// Thread-safe; read by the import pipeline from detached tasks.
 	private(set) var storeState: StoreState {
@@ -98,6 +99,16 @@ final class Storage: ObservableObject {
 	func saveContext() -> Error? {
 		let save: () -> Error? = {
 			guard self.context.hasChanges else { return nil }
+			guard self._hasLoadedStore else {
+				// Never hand Core Data a save with nowhere to write: it throws an
+				// Objective-C exception and takes the app down.
+				Logger.storage.error("store: save skipped — the Library is not loaded")
+				return NSError(
+					domain: "BatSign.Storage",
+					code: 1,
+					userInfo: [NSLocalizedDescriptionKey: String.localized("The library is not available yet. Unlock your device and try again.")]
+				)
+			}
 
 			do {
 				try self.context.save()
@@ -162,11 +173,14 @@ final class Storage: ObservableObject {
 		// Before the first unlock after a reboot the store file is protected and
 		// cannot be opened (a background URLSession/BGTask wake does this). That
 		// used to fail twice and drop into the in-memory store for the whole
-		// session; now the load waits for the device to be unlocked instead.
-		if Self._isProtectedDataUnavailable() {
-			_deferLoadUntilUnlock()
-			return
-		}
+		// session; now a load that *fails* while the device is locked waits for
+		// the unlock instead.
+		//
+		// The load is always attempted first. `isProtectedDataAvailable` is not
+		// asked up front: this runs while the app is still being built, before
+		// UIKit has an answer, and a premature "unavailable" left the Library
+		// with no store at all — the next save then threw and closed the app.
+		guard container.persistentStoreCoordinator.persistentStores.isEmpty else { return }
 
 		container.loadPersistentStores { description, error in
 			guard let error else {
@@ -237,15 +251,41 @@ final class Storage: ObservableObject {
 			object: nil,
 			queue: .main
 		) { [weak self] _ in
-			guard let self else { return }
-			if let observer = self._unlockObserver {
-				NotificationCenter.default.removeObserver(observer)
-				self._unlockObserver = nil
-			}
-			Logger.storage.notice("store: device unlocked — loading the Library")
-			self._loadPersistentStoreAggressively()
-			self.objectWillChange.send()
+			self?._retryDeferredLoad(reason: "device unlocked")
 		}
+		// Belt and braces: the unlock notification only fires on a *change*. If
+		// the data is in fact already readable (or becomes so before the
+		// observer is in place) it never comes, so also retry when the app
+		// becomes active and once on the next turn of the main queue.
+		_activeObserver = NotificationCenter.default.addObserver(
+			forName: UIApplication.didBecomeActiveNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			self?._retryDeferredLoad(reason: "app became active")
+		}
+		DispatchQueue.main.async { [weak self] in
+			guard UIApplication.shared.isProtectedDataAvailable else { return }
+			self?._retryDeferredLoad(reason: "protected data already available")
+		}
+	}
+
+	private func _retryDeferredLoad(reason: String) {
+		guard storeState == .deferred else { return }
+		for observer in [_unlockObserver, _activeObserver].compactMap({ $0 }) {
+			NotificationCenter.default.removeObserver(observer)
+		}
+		_unlockObserver = nil
+		_activeObserver = nil
+		Logger.storage.notice("store: \(reason, privacy: .public) — loading the Library")
+		_loadPersistentStoreAggressively()
+		objectWillChange.send()
+	}
+
+	/// Whether a save can be attempted at all. Saving through a coordinator
+	/// with no store raises an Objective-C exception, which Swift cannot catch.
+	private var _hasLoadedStore: Bool {
+		!container.persistentStoreCoordinator.persistentStores.isEmpty
 	}
 
 	/// Whether a store is damaged rather than merely out of reach.

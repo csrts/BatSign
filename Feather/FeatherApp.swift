@@ -292,6 +292,41 @@ struct FeatherApp: App {
 		// Which of the two signing systems is running. A launch that does not
 		// name one is testing the product's own default, which is what a new
 		// install gets.
+		// The certificate sheet's Save, without the file picker: the same
+		// password check and import the button runs, fed from base64 in the
+		// environment (BS_CERT_P12, BS_CERT_PROV, BS_CERT_PASS, BS_CERT_NAME).
+		if arguments.contains("-certimport") {
+			let env = ProcessInfo.processInfo.environment
+			let log = Logger(subsystem: "app.batsign.ios", category: "testhooks")
+			if
+				let p12 = env["BS_CERT_P12"].flatMap({ Data(base64Encoded: $0) }),
+				let prov = env["BS_CERT_PROV"].flatMap({ Data(base64Encoded: $0) })
+			{
+				let dir = FileManager.default.temporaryDirectory.appendingPathComponent("certimport-\(UUID().uuidString)")
+				try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+				let p12URL = dir.appendingPathComponent("test.p12")
+				let provURL = dir.appendingPathComponent("test.mobileprovision")
+				try? p12.write(to: p12URL)
+				try? prov.write(to: provURL)
+				let password = env["BS_CERT_PASS"] ?? ""
+				Task { @MainActor in
+					try? await Task.sleep(nanoseconds: 3_000_000_000)
+					log.notice("certimport: checking password")
+					let ok = FR.checkPasswordForCertificate(for: p12URL, with: password, using: provURL)
+					log.notice("certimport: password ok=\(ok, privacy: .public)")
+					guard ok else { return }
+					FR.handleCertificateFiles(
+						p12URL: p12URL,
+						provisionURL: provURL,
+						p12Password: password,
+						certificateName: env["BS_CERT_NAME"] ?? ""
+					) { error in
+						log.notice("certimport: done error=\(String(describing: error), privacy: .public)")
+					}
+				}
+			}
+		}
+
 		if let raw = value(after: "-signmode"), let mode = BSSigningMode(rawValue: raw) {
 			BSPendingSign.shared.setMode(mode)
 		}

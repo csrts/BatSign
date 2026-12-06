@@ -16973,6 +16973,16 @@
         }
       }
     },
+    "The library is not available yet. Unlock your device and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资源库暂时不可用。请解锁设备后再试一次。"
+          }
+        }
+      }
+    },
     "The only supported repositories are AltStore repositories.": {
       "extractionState": "manual",
       "localizations": {
