@@ -744,7 +744,14 @@ final class BSInstallWatcher {
 			Self.log.notice(
 				"install: \(identifier, privacy: .public) reached the end of its install — the card goes after its 2.5 seconds"
 			)
-			LiveStatus.end(appID: identifier)
+			// The install reached 100%: the card ends on its result ("Installed",
+			// held for a few seconds by the system) rather than vanishing.
+			LiveStatus.finish(
+				success: true,
+				appName: watch.name.isEmpty ? "App" : watch.name,
+				detail: "",
+				appID: identifier
+			)
 			// The question stays open: a landing the registry names later is
 			// still news, and the settle path is where it will be told.
 			BSInstallLedger.hold(identifier)
@@ -1007,6 +1014,7 @@ final class BSInstallWatcher {
 					appName: name,
 					progress: fraction ?? 0,
 					detail: fraction == nil ? "Finishing…" : "Installing…",
+					progressKnown: fraction != nil,
 					appID: record.identifier,
 					mode: AutoSignManager.installMode
 				)
@@ -1063,6 +1071,7 @@ final class BSInstallWatcher {
 				appName: name,
 				progress: fraction ?? 0,
 				detail: fraction == nil ? "Finishing…" : "Installing…",
+				progressKnown: fraction != nil,
 				appID: record.identifier,
 				mode: AutoSignManager.installMode
 			)
@@ -1341,6 +1350,7 @@ final class BSInstallWatcher {
 				appName: name,
 				progress: fraction ?? 1,
 				detail: fraction == nil ? "Finishing…" : "Installing…",
+				progressKnown: fraction != nil,
 				appID: identifier,
 				mode: AutoSignManager.installMode
 			)

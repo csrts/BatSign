@@ -79,8 +79,21 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 						progress: { progress in
 							if let download = download {
 								DispatchQueue.main.async {
+									let previous = download.unpackageProgress
 									download.unpackageProgress = progress
 									DownloadManager.shared.progressDidMove()
+									// The card's "Preparing" phase gets the real
+									// unzip fraction, once per whole percent so
+									// a many-file archive is not a call per entry.
+									if Int(progress * 100) != Int(previous * 100) || previous == 0 {
+										LiveStatus.update(
+											phase: .unpacking,
+											appName: download.cardName,
+											progress: progress,
+											progressKnown: true,
+											appID: download.liveID
+										)
+									}
 								}
 							}
 						}

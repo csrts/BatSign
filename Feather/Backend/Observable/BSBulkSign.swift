@@ -395,7 +395,9 @@ final class BSBulkSign: ObservableObject {
 				progressKnown: false,
 				force: true,
 				appID: transferID,
-				mode: CompressionMode.stored.label
+				mode: CompressionMode.stored.label,
+				runIndex: index + 1,
+				runTotal: current.total
 			)
 
 			// Wait for the package to land — or for the transfer to go without

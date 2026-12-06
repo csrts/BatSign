@@ -721,7 +721,9 @@ final class AutoSignManager: ObservableObject {
 			// The run's own count, which is what the island shows as "+5 more":
 			// one app of eight is a queue, and the card is the only place the
 			// whole of it is visible while it runs.
-			queued: job.batch?.remaining
+			queued: job.batch?.remaining,
+			runIndex: job.batch?.index,
+			runTotal: job.batch?.total
 		)
 
 		// Written down before the work starts. A signing job that is not a
@@ -743,16 +745,15 @@ final class AutoSignManager: ObservableObject {
 		// pipeline really takes, named the moment it starts, and the words live on
 		// `SigningHandler.Stage` so the card and the work cannot drift apart.
 		//
-		// Deliberately *not* forced. A stage change is a detail change inside one
-		// phase, and a burst of pushes that bypass the rate limit is what exhausts
-		// ActivityKit's update budget — after which the system drops every later
-		// update and the card really does freeze. The gap is two seconds while
-		// these run, so a stage still lands the moment it is worth reading.
+		// Forced, with the stage's index and count: the card draws a stepped bar
+		// from them. Four stages are four pushes, far inside the update budget,
+		// and a short stage can no longer be coalesced away before it is shown.
 		let cardAppName = job.appName ?? app.name ?? "App"
 		let cardAppID = job.appIdentifier ?? app.identifier ?? ""
 		// Read here, on the main actor, because the stage closure runs wherever
 		// the signing pipeline is — which is not here.
 		let cardMode = Self.installMode
+		let cardQueued = job.batch?.remaining ?? 0
 
 		var signingError: Error?
 		await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -762,14 +763,21 @@ final class AutoSignManager: ObservableObject {
 				icon: nil,
 				certificate: certificate,
 				onStage: { stage in
+					// Forced: a stage is a step the user should see the moment
+					// it begins, and it is one push per stage (four in total).
 					LiveStatus.update(
 						phase: phase,
 						appName: cardAppName,
 						progress: 0,
 						detail: stage.detail,
+						queued: cardQueued,
 						progressKnown: false,
+						force: true,
 						appID: cardAppID,
-						mode: cardMode
+						mode: cardMode,
+						stage: stage.rawValue,
+						stageIndex: stage.index,
+						stageCount: stage.count
 					)
 				}
 			) { error in
@@ -992,7 +1000,9 @@ final class AutoSignManager: ObservableObject {
 			phase: .installing,
 			detail: _cardDetail(method == 1 ? "Installing over the tunnel" : "Handing the package to iOS", batch),
 			mode: Self.installMode,
-			queued: batch?.remaining
+			queued: batch?.remaining,
+			runIndex: batch?.index,
+			runTotal: batch?.total
 		)
 
 		do {
@@ -1263,7 +1273,10 @@ final class AutoSignManager: ObservableObject {
 				progressKnown: moving && total > 0,
 				force: true,
 				appID: download.liveID,
-				mode: Self.installMode
+				mode: Self.installMode,
+				bytesDone: moving ? download.bytesDownloaded : nil,
+				bytesTotal: total > 0 ? total : nil,
+				bytesPerSecond: moving && download.rateIsCurrent ? download.bytesPerSecond : nil
 			)
 		}
 	}

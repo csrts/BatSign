@@ -1866,10 +1866,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			phase: .downloading,
 			appName: download.cardName,
 			progress: download.transferProgress,
-			detail: Self.transferDetail(download),
 			progressKnown: total > 0,
 			appID: download.liveID,
-			mode: CompressionMode.stored.label
+			mode: CompressionMode.stored.label,
+			bytesDone: download.bytesDownloaded,
+			bytesTotal: total > 0 ? total : nil,
+			bytesPerSecond: download.rateIsCurrent ? download.bytesPerSecond : nil
 		)
 	}
 
@@ -2012,11 +2014,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				phase: .downloading,
 				appName: download.cardName,
 				progress: download.transferProgress,
-				detail: DownloadManager.transferDetail(download),
 				queued: max(self.downloads.count - 1, 0),
 				progressKnown: total > 0,
 				appID: download.liveID,
-				mode: CompressionMode.stored.label
+				mode: CompressionMode.stored.label,
+				bytesDone: download.bytesDownloaded,
+				bytesTotal: total > 0 ? total : nil,
+				bytesPerSecond: download.rateIsCurrent ? download.bytesPerSecond : nil
 			)
 		}
 	}
