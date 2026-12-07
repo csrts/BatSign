@@ -16983,6 +16983,16 @@
         }
       }
     },
+    "The certificate the local install server needs is missing or expired. BatSign is downloading a new one now; try again in a moment. If it keeps failing, go to Settings → Installation and tap Update SSL Certificates.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地安装服务需要的证书缺失或已过期。BatSign 正在自动下载新的证书，请稍后再试。如果一直失败，请到“设置 → 安装”点“更新SSL证书”。"
+          }
+        }
+      }
+    },
     "The only supported repositories are AltStore repositories.": {
       "extractionState": "manual",
       "localizations": {

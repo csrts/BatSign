@@ -150,6 +150,11 @@ struct FeatherApp: App {
 				#endif
 				autoUpdateManager.start()
 
+				// The local install server needs a TLS identity iOS trusts; fetch
+				// one now if there is none or it has expired, rather than letting
+				// the first install fail with "Cannot connect to 127.0.0.1".
+				FR.ensureUsableSSLCertificate()
+
 				if _biometricLock {
 					_isLocked = true
 				}

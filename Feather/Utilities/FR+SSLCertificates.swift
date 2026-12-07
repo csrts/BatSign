@@ -823,4 +823,68 @@ extension FR {
 			return false
 		}
 	}
+
+	// MARK: - Keeping a usable install-server identity
+
+	/// The pack the Settings button asks for; the 127-0-0-1.dev pair is tried
+	/// before it anyway (see `_sslCertificateProviders`).
+	static let defaultSSLPackURL = "https://backloop.dev/pack.json"
+
+	private static let _ensureLock = NSLock()
+	private static var _ensureInFlight = false
+
+	/// Makes sure the local install server has a TLS identity iOS will accept,
+	/// fetching one when there is none, or when the one there no longer passes
+	/// trust (expired, revoked). Without it the install link points at plain
+	/// `http://127.0.0.1`, which installd refuses: "Cannot connect to 127.0.0.1".
+	///
+	/// A fresh install had no identity at all until the person found
+	/// Settings → Installation → Update SSL Certificates, and the one bundled
+	/// into release builds expires on its own schedule. Run at launch and when
+	/// an install finds the server without TLS. Never replaces a working
+	/// identity with nothing: a failed download leaves the files as they were.
+	static func ensureUsableSSLCertificate(
+		completion: ((Result<Void, Error>) -> Void)? = nil
+	) {
+		_ensureLock.lock()
+		if _ensureInFlight {
+			_ensureLock.unlock()
+			completion?(.success(()))
+			return
+		}
+		_ensureInFlight = true
+		_ensureLock.unlock()
+
+		func finish(_ result: Result<Void, Error>) {
+			_ensureLock.lock()
+			_ensureInFlight = false
+			_ensureLock.unlock()
+			completion?(result)
+		}
+
+		func download(because reason: String) {
+			Logger.misc.notice("SSL identity: \(reason, privacy: .public) — fetching a fresh one")
+			downloadSSLCertificates(from: defaultSSLPackURL) { result in
+				if case .failure(let error) = result {
+					Logger.misc.error("SSL identity: automatic update failed — \(error.localizedDescription, privacy: .public)")
+				}
+				finish(result)
+			}
+		}
+
+		_sslCertificateInstallQueue.async {
+			guard let installed = _installedSSLCandidate() else {
+				download(because: "none installed")
+				return
+			}
+			_assessSSLCandidate(installed) { result in
+				switch result {
+				case .success:
+					finish(.success(()))
+				case .failure(let error):
+					download(because: "installed one is unusable (\(error.localizedDescription))")
+				}
+			}
+		}
+	}
 }

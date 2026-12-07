@@ -65,6 +65,25 @@ class ServerInstaller: Identifiable, ObservableObject {
 		_buildCaches()
 		_configureRoutes()
 
+		// Fully Local hands installd an https link to this device. Without a
+		// TLS identity the link degrades to plain http://127.0.0.1, which
+		// installd will not fetch — the person sees "Cannot connect to
+		// 127.0.0.1" after confirming. Say what is missing instead, and start
+		// fetching an identity so the next attempt works.
+		if _server != nil, getServerMethod() == 0, !usesTLS {
+			startupError = NSError(
+				domain: "BatSign.Installation",
+				code: 13,
+				userInfo: [NSLocalizedDescriptionKey: String.localized("The certificate the local install server needs is missing or expired. BatSign is downloading a new one now; try again in a moment. If it keeps failing, go to Settings → Installation and tap Update SSL Certificates.")]
+			)
+			if let server = _server {
+				Self.shutdownDetached(server)
+			}
+			_server = nil
+			FR.ensureUsableSSLCertificate()
+			return
+		}
+
 		do {
 			try _server?.server.start()
 			_needsShutdown = _server != nil
