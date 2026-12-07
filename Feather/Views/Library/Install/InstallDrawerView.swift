@@ -145,7 +145,7 @@ enum InstallDrawerStyle {
 
 	// The percentage
 	/// At most this often, and only when the whole number changes.
-	static let percentInterval: TimeInterval = 0.25
+	static let percentInterval: TimeInterval = 0.5
 	static let percentAnimation = Animation.easeOut(duration: 0.2)
 
 	static func dynamicUI(_ light: UInt32, _ dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> UIColor {
