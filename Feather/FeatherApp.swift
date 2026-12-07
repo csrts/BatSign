@@ -65,13 +65,14 @@ struct FeatherApp: App {
 	var body: some Scene {
 		WindowGroup {
 			VStack {
-				DownloadHeaderView(downloadManager: downloadManager)
-					.transition(.move(edge: .top).combined(with: .opacity))
-
 				VariedTabbarView()
 					.environment(\.managedObjectContext, storage.context)
 					.onOpenURL(perform: _handleURL)
 					.transition(.move(edge: .top).combined(with: .opacity))
+			}
+			// The download banner floats over the app instead of pushing it down.
+			.overlay(alignment: .top) {
+				DownloadHeaderView(downloadManager: downloadManager)
 			}
 			// The storefront's ground, behind the whole app, so every screen and
 			// every sheet is drawn on the same surface rather than each painting its
@@ -255,6 +256,9 @@ struct FeatherApp: App {
 	///                                          action pill exists in
 	///     -settings                            open Settings
 	///     -livedemo                            run the live-status rehearsal
+	///     -bannerdemo [-bannerhold <state>]    fake transfers in the download
+	///                                          banner (downloading, completed,
+	///                                          failed), no network needed
 	///     -liveshow <phase>                    hold one phase of the live card up,
 	///                                          so the island and the Lock Screen
 	///                                          can be looked at at rest
@@ -361,6 +365,18 @@ struct FeatherApp: App {
 
 		if let raw = value(after: "-signmode"), let mode = BSSigningMode(rawValue: raw) {
 			BSPendingSign.shared.setMode(mode)
+		}
+
+		// The download banner, with fake transfers and no network: two
+		// downloading (stacked card), one completing, one failing resumable,
+		// on a loop. `-bannerhold downloading|completed|failed` stops the loop
+		// in that state for screenshots.
+		if arguments.contains("-bannerdemo") {
+			let hold = value(after: "-bannerhold")
+			Task { @MainActor in
+				try? await Task.sleep(nanoseconds: 1_000_000_000)
+				DownloadManager.shared._runBannerDemo(hold: hold)
+			}
 		}
 
 		// The signing option, on its own. A simulator has no signing
