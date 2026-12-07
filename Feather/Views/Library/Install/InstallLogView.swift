@@ -7,9 +7,10 @@
 //  the right how long it took with the time it started below that.
 //
 //  Every colour, font and size is a named constant below so the visual spec
-//  (drawer v2, points 12–17) can be followed — and changed — in one place.
-//  The log follows the appearance: a light panel in light mode, the dark
-//  terminal (#0D1117) in dark mode.
+//  can be followed — and changed — in one place. Drawer v3: the log sits in
+//  a frosted container over the icon-tinted background (white 75% + regular
+//  material / black 45% + thin material, `InstallLogIsolation`) and uses the
+//  system's semantic colours.
 //
 
 import SwiftUI
@@ -19,39 +20,37 @@ import UIKit
 
 enum InstallLogStyle {
 	// Surface: 26 = the panel's 46 less its 20 padding, so the corners are
-	// concentric. A light panel in light mode (secondarySystemBackground), the
-	// dark terminal only in dark mode.
-	static let background = adaptive(0xF2F2F7, 0x0D1117)
-	static let cornerRadius: CGFloat = 26
+	// concentric. The fill is `InstallLogIsolation` (InstallDrawerBackground).
+	static let cornerRadius: CGFloat = InstallDrawerTuning.logCornerRadius
 	static let paddingTop: CGFloat = 14
 	static let paddingHorizontal: CGFloat = 16
 	static let paddingBottom: CGFloat = 8
 
 	/// Secondary text (details, durations, times, the elapsed clock): about
 	/// secondaryLabel's brightness in both appearances.
-	static let secondary = adaptive(0x6C6C70, 0x9DA7B3)
+	static let secondary = Color(uiColor: .secondaryLabel)
 
 	// Header
 	static let titleFont = Font.system(size: 13, weight: .semibold)
-	static let titleColor = adaptive(0x1C1C1E, 0xE6EDF3)
+	static let titleColor = Color(uiColor: .label)
 	static let elapsedFont = Font.system(size: 12, weight: .medium, design: .monospaced)
 	static let elapsedColor = secondary
 	static let copySize: CGFloat = 28
 	static let copyFill = adaptive(0x000000, 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.08)
-	static let copyGlyph = adaptive(0x6C6C70, 0x7D8590)
+	static let copyGlyph = Color(uiColor: .secondaryLabel)
 	static let copyGlyphFont = Font.system(size: 12, weight: .semibold)
 	static let headerSpacing: CGFloat = 8
 	static let headerBottom: CGFloat = 10
 
 	// Rows
 	static let nameFont = Font.system(size: 13, design: .monospaced)
-	static let nameColor = adaptive(0x1C1C1E, 0xE6EDF3)
+	static let nameColor = Color(uiColor: .label)
 	static let detailFont = Font.system(size: 11.5, design: .monospaced)
 	static let detailColor = secondary
 	static let durationFont = Font.system(size: 12, design: .monospaced)
 	static let durationColor = secondary
 	static let timeFont = Font.system(size: 10.5, design: .monospaced)
-	static let timeColor = adaptive(0x8E8E93, 0x8B949E)
+	static let timeColor = Color(uiColor: .tertiaryLabel)
 	static let lineGap: CGFloat = 3
 	static let columnSpacing: CGFloat = 12
 	static let rowVerticalPadding: CGFloat = 6
@@ -62,25 +61,25 @@ enum InstallLogStyle {
 	/// The node sits this far below the top of its row's text.
 	static let nodeTopOffset: CGFloat = 1
 	static let nodeGlyphFont = Font.system(size: 10, weight: .bold)
-	static let nodeGlyphColor = adaptive(0xFFFFFF, 0x0D1117)
-	static let doneNode = adaptive(0x34C759, 0x3FB950)
-	static let runningNode = adaptive(0x0088FF, 0x58A6FF)
+	static let nodeGlyphColor = Color.white
+	static let doneNode = Color(uiColor: .systemGreen)
+	static let runningNode = Color(uiColor: .systemBlue)
 	static let runningNodeWidth: CGFloat = 2
-	static let pendingNode = adaptive(0xAEAEB2, 0x6E7681)
+	static let pendingNode = Color(uiColor: .tertiaryLabel)
 	static let pendingNodeWidth: CGFloat = 1.5
-	static let failedNode = adaptive(0xFF383C, 0xF85149)
+	static let failedNode = Color(uiColor: .systemRed)
 
 	// Connecting line
 	static let connectorWidth: CGFloat = 1.5
-	static let connectorDone = adaptive(0x34C759, 0x238636)
-	static let connectorOther = adaptive(0xD1D1D6, 0x30363D)
+	static let connectorDone = Color(uiColor: .systemGreen)
+	static let connectorOther = Color(uiColor: .separator)
 
 	// Highlighted rows
 	static let highlightRadius: CGFloat = 12
 	static let highlightOutset: CGFloat = 8
-	static let runningRowBackground = adaptive(0x0088FF, 0x388BFD, lightAlpha: 0.10, darkAlpha: 0.12)
-	static let failedRowBackground = adaptive(0xFF383C, 0xF85149, lightAlpha: 0.10, darkAlpha: 0.12)
-	static let failedText = adaptive(0xD70015, 0xFFA198)
+	static let runningRowBackground = Color(uiColor: .systemBlue).opacity(0.12)
+	static let failedRowBackground = Color(uiColor: .systemRed).opacity(0.12)
+	static let failedText = Color(uiColor: .systemRed)
 
 	/// A light / dark pair as one colour.
 	static func adaptive(_ light: UInt32, _ dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> Color {
@@ -150,8 +149,8 @@ enum InstallLogFormat {
 			case .skipped: mark = "–"
 			}
 			let title = step.state == .failed
-				? String.localized("%@ failed", arguments: step.kind.title)
-				: step.kind.title
+				? String.localized("%@ failed", arguments: step.displayTitle)
+				: step.displayTitle
 			var line = "\(time) \(mark) \(title)"
 			if step.state != .pending, step.state != .skipped, let duration = step.duration {
 				line += "  " + self.duration(duration)
@@ -197,8 +196,7 @@ struct InstallLogView: View {
 		}
 		.padding(.top, InstallLogStyle.paddingTop)
 		.padding(.horizontal, InstallLogStyle.paddingHorizontal)
-		.background(InstallLogStyle.background)
-		.clipShape(RoundedRectangle(cornerRadius: InstallLogStyle.cornerRadius, style: .continuous))
+		.modifier(InstallLogIsolation())
 		.accessibilityElement(children: .contain)
 		.accessibilityLabel(Text(String.localized("Install log")))
 	}
@@ -338,12 +336,12 @@ private struct InstallLogRow: View {
 		// Long names wrap rather than being cut ("读取证书和描述文件").
 		switch step.state {
 		case .failed:
-			Text(String.localized("%@ failed", arguments: step.kind.title))
+			Text(String.localized("%@ failed", arguments: step.displayTitle))
 				.font(InstallLogStyle.nameFont)
 				.foregroundStyle(InstallLogStyle.failedText)
 				.fixedSize(horizontal: false, vertical: true)
 		default:
-			Text(step.kind.title)
+			Text(step.displayTitle)
 				.font(InstallLogStyle.nameFont)
 				.foregroundStyle(InstallLogStyle.nameColor)
 				.fixedSize(horizontal: false, vertical: true)

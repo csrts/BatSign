@@ -12,8 +12,8 @@ import UserNotifications
 import OSLog
 import Network
 
-/// `ObservableObject` so a row can observe one transfer directly (the download
-/// banner does); the `@Published` properties were already here and every
+/// `ObservableObject` so a row can observe one transfer directly (the install
+/// drawer's step 1 does); the `@Published` properties were already here and every
 /// existing `$progress`-style subscriber keeps working unchanged.
 class Download: Identifiable, ObservableObject, @unchecked Sendable {
 	/// Where a transfer is in its life, beyond the raw byte counts.
@@ -84,7 +84,7 @@ class Download: Identifiable, ObservableObject, @unchecked Sendable {
 	/// meaningless extremes.
 	private var _rateWindowStart: Date?
 	private var _rateWindowBytes: Int64 = 0
-	/// Smoothed transfer rate. Published so the banner can show it live.
+	/// Smoothed transfer rate. Published so the install drawer can show it live.
 	@Published private(set) var bytesPerSecond: Double = 0
 	/// Seconds left at the smoothed rate, or nil while that is unknowable
 	/// (no size, no current rate). Published alongside the rate.
@@ -367,35 +367,16 @@ class DownloadManager: NSObject, ObservableObject {
 	///
 	/// Kept *out of* `downloads` on purpose: a dozen call sites (the keep-alive,
 	/// the signing queue, the store rows, the stall sweep) read `downloads` as
-	/// "work in progress", and a stopped transfer is not that. The banner reads
+	/// "work in progress", and a stopped transfer is not that. The install drawer reads
 	/// both. Main thread only. Bounded, oldest first out.
 	@Published private(set) var failedDownloads: [Download] = []
 	private static let maxFailedKept = 6
 
-	/// Transfers whose package just reached the Library, for the banner's
+	/// Transfers whose package just reached the Library, for the install drawer's
 	/// "done" state. Each one leaves this list on its own after
 	/// `completedLinger`. Main thread only.
 	@Published private(set) var completedDownloads: [Download] = []
 	static let completedLinger: TimeInterval = 2.5
-
-	#if DEBUG
-	/// Fake transfers for the `-bannerdemo` test hook. When non-empty the banner
-	/// shows these instead of real work. Never touched by the engine.
-	@Published var _demoBanner: [Download] = []
-	#endif
-
-	/// What the top banner shows: just-completed, then in-flight, then
-	/// resumable failures — only for work the user started by hand (the same
-	/// `isManualDownload` rule the old header used).
-	var bannerDownloads: [Download] {
-		#if DEBUG
-		if !_demoBanner.isEmpty { return _demoBanner }
-		#endif
-		var seen = Set<ObjectIdentifier>()
-		return (completedDownloads + downloads + failedDownloads)
-			.filter { isManualDownload($0.id) }
-			.filter { seen.insert(ObjectIdentifier($0)).inserted }
-	}
 
 	/// Move a transfer to a new state on the main thread, and tick the manager
 	/// so views observing only the manager notice.
@@ -575,7 +556,7 @@ class DownloadManager: NSObject, ObservableObject {
 	) {
 		let name = download.cardName
 		let identifier = download.liveID
-		// The banner's failed state. `_drop`, which every failure path calls
+		// The install drawer's failed state. `_drop`, which every failure path calls
 		// next, keeps a resumable one in `failedDownloads`.
 		download.resetRate()
 		_setState(download, .failed(
@@ -606,7 +587,7 @@ class DownloadManager: NSObject, ObservableObject {
 	private func _noteDelivered(_ download: Download) {
 		AutoSignManager.shared.announceDownloadFinished(name: download.cardName)
 
-		// The banner's "done" state: shown for `completedLinger`, then gone.
+		// The install drawer's "done" state: shown for `completedLinger`, then gone.
 		// Whether signing has picked the package up decides the wording.
 		let signing = AutoSignManager.shared.currentJob != nil || !AutoSignManager.shared.queue.isEmpty
 		_setState(download, .completed(signing: signing))
@@ -1068,14 +1049,8 @@ class DownloadManager: NSObject, ObservableObject {
 	/// Uses the resume data the system handed back with the failure
 	/// (`NSURLSessionDownloadTaskResumeData`) when there is some; if the server
 	/// or the system refuses it, the delegate falls back to a fresh request
-	/// (see `didCompleteWithError`). This is what the banner's "Continue" calls.
+	/// (see `didCompleteWithError`). This is what the install drawer's "Continue" calls.
 	func resume(_ download: Download) {
-		#if DEBUG
-		if _demoBanner.contains(where: { $0 === download }) {
-			_setState(download, .downloading)
-			return
-		}
-		#endif
 		failedDownloads.removeAll { $0 === download }
 		download.state = .downloading
 		download.resumeAttempts = 0
@@ -1578,13 +1553,6 @@ class DownloadManager: NSObject, ObservableObject {
 			unregister(download)
 			return
 		}
-		#if DEBUG
-		if let index = _demoBanner.firstIndex(where: { $0 === download }) {
-			_demoBanner.remove(at: index)
-			return
-		}
-		#endif
-
 		download.task?.cancel()
 		_removeProgressNotification(for: download)
 		// A cancelled transfer is over on purpose. Nothing to pick up — but only
@@ -2637,7 +2605,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		}
 	}
 
-	/// A few words for the banner's failed state ("Connection lost · …").
+	/// A few words for the install drawer's failed state ("Connection lost · …").
 	/// The full system sentence still goes to the log and the notification.
 	static func _shortReason(for error: Error) -> String {
 		let ns = error as NSError
@@ -2718,118 +2686,3 @@ extension DownloadManager: URLSessionDownloadDelegate {
 	}
 }
 
-#if DEBUG
-// MARK: - Banner rehearsal (`-bannerdemo`)
-
-extension DownloadManager {
-	/// Fake transfers for the download banner, so every state of it can be
-	/// looked at (and screenshotted) in the Simulator without a network.
-	///
-	/// The fakes live in `_demoBanner`, which the banner prefers over real
-	/// work; nothing here touches a session, the journal, the island or the
-	/// signing queue. The cycle: two downloads (stacked card, "1 more") →
-	/// the first completes (green badge, success haptic) and leaves after
-	/// `completedLinger` → the second fails resumable ("Continue" works and
-	/// carries it to the end) → start over.
-	///
-	/// - Parameter hold: `downloading`, `completed` or `failed` stops the cycle
-	///   in that state (downloading keeps ticking so speed/ETA stay live).
-	@MainActor
-	func _runBannerDemo(hold: String?) {
-		let mb: Int64 = 1_000_000
-		let tick: TimeInterval = 0.25
-
-		func make(_ name: String, total: Int64, at fraction: Double) -> Download {
-			let download = Download(
-				id: "FeatherManualDownload_demo_\(name)",
-				url: URL(string: "https://example.invalid/\(name).ipa")!,
-				declaredBytes: total
-			)
-			download.totalBytes = total
-			download.bytesDownloaded = Int64(Double(total) * fraction)
-			download.progress = fraction
-			return download
-		}
-
-		func step(_ download: Download, rate: Double) {
-			guard download.state == .downloading else { return }
-			download.bytesDownloaded = min(download.totalBytes, download.bytesDownloaded + Int64(rate * tick))
-			download.progress = Double(download.bytesDownloaded) / Double(download.totalBytes)
-			download.noteTransfer(bytes: download.bytesDownloaded)
-		}
-
-		func pause(_ seconds: TimeInterval) async {
-			try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-		}
-
-		Task { @MainActor [weak self] in
-			guard let self else { return }
-			while true {
-				let first = make("YouTube_15.49.4", total: 142 * mb, at: 0.6)
-				let second = make("Spotify_9.0.12", total: 112 * mb, at: 0.22)
-				self._demoBanner = [first, second]
-
-				// Two downloads.
-				while first.bytesDownloaded < first.totalBytes || hold == "downloading" {
-					if hold == "downloading", first.bytesDownloaded >= first.totalBytes {
-						// Held: loop the bar instead of finishing.
-						first.bytesDownloaded = Int64(Double(first.totalBytes) * 0.3)
-						first.resetRate()
-					}
-					step(first, rate: 6.4 * Double(mb))
-					step(second, rate: 3.1 * Double(mb))
-					self.progressDidMove()
-					await pause(tick)
-				}
-
-				// The first one lands in the Library.
-				self._setState(first, .completed(signing: true))
-				if hold == "completed" {
-					while true { await pause(60) }
-				}
-				var elapsed: TimeInterval = 0
-				while elapsed < DownloadManager.completedLinger {
-					step(second, rate: 3.1 * Double(mb))
-					self.progressDidMove()
-					await pause(tick)
-					elapsed += tick
-				}
-				self._demoBanner.removeAll { $0 === first }
-
-				// The second one runs a little longer, then loses the network.
-				for _ in 0..<12 {
-					step(second, rate: 3.1 * Double(mb))
-					await pause(tick)
-				}
-				second.resetRate()
-				self._setState(second, .failed(
-					reason: .localized("Connection lost"),
-					bytesSoFar: second.bytesDownloaded,
-					canResume: true
-				))
-
-				// Wait for "Continue" (held: for ever; otherwise up to 6 s).
-				elapsed = 0
-				while second.state.isFailed, hold == "failed" || elapsed < 6 {
-					await pause(tick)
-					elapsed += tick
-				}
-				if second.state == .downloading {
-					while second.bytesDownloaded < second.totalBytes, second.state == .downloading {
-						step(second, rate: 3.1 * Double(mb))
-						self.progressDidMove()
-						await pause(tick)
-					}
-					self._setState(second, .completed(signing: false))
-					await pause(DownloadManager.completedLinger)
-				}
-
-				// Dismissed from the banner by hand? Stop the rehearsal.
-				guard !self._demoBanner.isEmpty else { return }
-				self._demoBanner = []
-				await pause(1.5)
-			}
-		}
-	}
-}
-#endif

@@ -2,10 +2,11 @@
 //  InstallDrawerView.swift
 //  Feather
 //
-//  The install drawer (v2): a floating glass panel at the bottom of the
-//  screen, inset 8pt with 46pt corners, as tall as its content. The app's
-//  icon with a glow in its own colour, its name and stage, a big percentage,
-//  a ten-segment step bar and a live step line. Tapping the step line (or
+//  The install drawer (v3): a floating panel at the bottom of the screen,
+//  inset 8pt with 46pt corners, as tall as its content, on a gradient in the
+//  app icon's own colours (InstallDrawerBackground). The app's icon, its
+//  name and stage, a big percentage, a ten-segment step bar and a live step
+//  line. A download is step 1 of the same drawer. Tapping the step line (or
 //  holding and dragging the panel up) shows the install log; dragging down
 //  puts the drawer away without stopping the install.
 //
@@ -41,41 +42,39 @@ enum InstallDrawerStyle {
 	/// The expanded panel stops this far below the top safe area.
 	static let expandedTopGap: CGFloat = 24
 
-	// Colours (light / dark), from the spec.
+	// Colours (light / dark), from the spec. The accent the drawer draws with
+	// is the icon's (`installDrawerAccent`); `tint` is its fallback.
 	static let tint = dynamic(0x0088FF, 0x0091FF)
 	static let ok = dynamic(0x34C759, 0x30D158)
 	static let bad = dynamic(0xFF383C, 0xFF4245)
 	static let secondaryText = dynamic(0x6C6C70, 0x98989F)
 	static let tertiary = dynamic(0xAEAEB2, 0x636366)
-	static let chip = dynamic(0xE5E5EA, 0x2C2C2E)
-	/// The panel's own fill over the glass: opaque enough that the page
-	/// behind does not read through. #1C1C1E at 80% in dark mode.
-	static let glassFill = Color(dynamicUI(0xFFFFFF, 0x1C1C1E, lightAlpha: 0.78, darkAlpha: 0.80))
+	/// Translucent, so it sits on the icon-tinted background (v3).
+	static let chip = Color(dynamicUI(0x787880, 0x787880, lightAlpha: 0.16, darkAlpha: 0.32))
 	static let hairline = Color(UIColor { traits in
 		traits.userInterfaceStyle == .dark
 			? UIColor(red: 84 / 255, green: 84 / 255, blue: 88 / 255, alpha: 0.6)
 			: UIColor(red: 60 / 255, green: 60 / 255, blue: 67 / 255, alpha: 0.18)
 	})
 
-	// Grabber
+	// Grabber: the label colour at 22%.
 	static let grabberSize = CGSize(width: 36, height: 5)
-	static let grabberOpacity = 0.7
+	static let grabberOpacity = 0.22
 	static let grabberBottom: CGFloat = 12
-
-	// Ambient glow
-	static let glowSize = CGSize(width: 260, height: 200)
-	static let glowOffset = CGSize(width: -40, height: -80)
-	static let glowOpacity = 0.26
 
 	// Header
 	static let headerSpacing: CGFloat = 14
 	static let iconSize: CGFloat = 56
 	static let iconRadius: CGFloat = 13
-	static let iconShadowOpacity = 0.30
+	static let iconShadowOpacity = 0.18
 	static let iconShadowY: CGFloat = 4
-	static let iconShadowRadius: CGFloat = 12
+	static let iconShadowRadius: CGFloat = 7
 	static let nameFont = Font.system(size: 19, weight: .semibold, design: .rounded)
-	static let stageFont = Font.system(size: 15)
+	static let stageFont = Font.system(size: 14)
+	/// "2 more", after the app's name.
+	static let moreFont = Font.system(size: 11, weight: .semibold)
+	static let moreSpacing: CGFloat = 8
+	static let morePadding = EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8)
 	static let percentFont = Font.system(size: 30, weight: .bold, design: .rounded)
 	static let percentSignFont = Font.system(size: 16, weight: .bold, design: .rounded)
 	static let outcomeGlyphSize: CGFloat = 30
@@ -93,7 +92,7 @@ enum InstallDrawerStyle {
 	static let segmentHeight: CGFloat = 4
 	static let segmentSpacing: CGFloat = 3
 	static let segmentRadius: CGFloat = 2
-	static let segmentPendingOpacity = 0.15
+	static let segmentPendingOpacity = 0.18
 	static let segmentBreathMin = 0.35
 	/// One full breath (in and out).
 	static let segmentBreathPeriod: Double = 1.2
@@ -114,6 +113,8 @@ enum InstallDrawerStyle {
 	static let buttonHeight: CGFloat = 48
 	static let buttonSpacing: CGFloat = 10
 	static let buttonsTop: CGFloat = 16
+	/// Between a failure's reason and its buttons.
+	static let failedButtonsTop: CGFloat = 20
 
 	/// Space between the top part and the log.
 	static let logTop: CGFloat = 16
@@ -139,6 +140,13 @@ enum InstallDrawerStyle {
 
 	/// How long a finished install stays on screen before the drawer goes.
 	static let autoDismissDelay: TimeInterval = 3
+	/// How long "Added to Library" (a download only) stays.
+	static let importedDismissDelay: TimeInterval = 1.5
+
+	// The percentage
+	/// At most this often, and only when the whole number changes.
+	static let percentInterval: TimeInterval = 0.25
+	static let percentAnimation = Animation.easeOut(duration: 0.2)
 
 	static func dynamicUI(_ light: UInt32, _ dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> UIColor {
 		UIColor { traits in
@@ -167,6 +175,11 @@ struct InstallDrawerActions {
 	var open: (() -> Void)?
 	var close: () -> Void
 	var retry: (() -> Void)?
+	/// "Continue" for a download that can pick up where it stopped.
+	var retryTitle: String? = nil
+	/// The other jobs waiting their turn ("N more"), and how to cancel one.
+	var queued: [InstallJob] = []
+	var cancelQueued: ((InstallJob) -> Void)? = nil
 }
 
 // MARK: - Chrome state
@@ -247,6 +260,8 @@ struct InstallDrawerPanel: View {
 	@ObservedObject var chrome: InstallDrawerChrome
 
 	@Environment(\.installDrawerMaxHeight) private var _maxHeight
+	@Environment(\.colorScheme) private var _colorScheme
+	@Environment(\.accessibilityReduceMotion) private var _reduceMotion
 	@State private var _dragOffset: CGFloat = 0
 	/// Whether the log was out when the current drag began; nil between drags.
 	@State private var _dragStartedExpanded: Bool?
@@ -255,7 +270,12 @@ struct InstallDrawerPanel: View {
 		RoundedRectangle(cornerRadius: InstallDrawerStyle.cornerRadius, style: .continuous)
 	}
 
+	private var _colors: InstallDrawerColors {
+		InstallDrawerColors.resolve(job.iconPalette, dark: _colorScheme == .dark, tone: job.drawerTone)
+	}
+
 	var body: some View {
+		let colors = _colors
 		VStack(spacing: 0) {
 			InstallDrawerTop(job: job, actions: actions, chrome: chrome)
 				.padding(.horizontal, InstallDrawerStyle.horizontalPadding)
@@ -275,11 +295,13 @@ struct InstallDrawerPanel: View {
 		}
 		.frame(maxWidth: .infinity)
 		.frame(height: chrome.isExpanded ? _maxHeight : nil, alignment: .top)
-		.background(InstallDrawerAmbientGlow(job: job, shape: _shape))
-		.modifier(InstallDrawerSurface(shape: _shape))
-		// The glass surface renders a halo of what is behind it past its own
-		// edge; clipping here keeps the ambient glow inside the panel.
+		.environment(\.installDrawerAccent, InstallDrawerAccent(color: colors.accent.color, onColor: colors.onAccent))
+		// Opaque: the page behind never reads through.
+		.background(
+			InstallDrawerBackground(colors: colors, drifts: job.outcome == .running && !_reduceMotion)
+		)
 		.clipShape(_shape)
+		.overlay(_shape.strokeBorder(InstallDrawerStyle.hairline, lineWidth: 0.5))
 		.background(InstallDrawerShadow(shape: _shape))
 		.overlay(alignment: .topTrailing) { _cancelButton() }
 		.offset(y: _dragOffset)
@@ -304,7 +326,7 @@ struct InstallDrawerPanel: View {
 					.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
-			.accessibilityLabel(Text(String.localized("Cancel install")))
+			.accessibilityLabel(Text(String.localized(job.isRunning(.download) ? "Cancel download" : "Cancel install")))
 			.padding(.top, InstallDrawerStyle.cancelTop - (InstallDrawerStyle.cancelHitSize - InstallDrawerStyle.cancelSize) / 2)
 			.padding(.trailing, InstallDrawerStyle.cancelTrailing - (InstallDrawerStyle.cancelHitSize - InstallDrawerStyle.cancelSize) / 2)
 			.transition(.opacity)
@@ -355,26 +377,7 @@ struct InstallDrawerPanel: View {
 	}
 }
 
-// MARK: - Surface
-
-/// bsGlass (Liquid Glass on iOS 26, `.regularMaterial` before) with the
-/// panel's own fill over it, so the page behind does not read through.
-private struct InstallDrawerSurface: ViewModifier {
-	let shape: RoundedRectangle
-
-	func body(content: Content) -> some View {
-		if #available(iOS 26.0, *) {
-			content
-				.background(InstallDrawerStyle.glassFill, in: shape)
-				.glassEffect(.regular, in: shape)
-		} else {
-			content
-				.background(InstallDrawerStyle.glassFill, in: shape)
-				.background(.regularMaterial, in: shape)
-				.overlay(shape.strokeBorder(InstallDrawerStyle.hairline, lineWidth: 0.5))
-		}
-	}
-}
+// MARK: - Shadow
 
 /// The panel's drop shadow, drawn only outside the panel: under a
 /// translucent surface a shadow would otherwise show through it.
@@ -401,31 +404,6 @@ private struct InstallDrawerShadow: View {
 	}
 }
 
-/// A soft light in the app icon's colour, top left of the panel.
-private struct InstallDrawerAmbientGlow: View {
-	@ObservedObject var job: InstallJob
-	let shape: RoundedRectangle
-
-	var body: some View {
-		let color = job.iconColor.map(Color.init(uiColor:)) ?? InstallDrawerStyle.tint
-		ZStack(alignment: .topLeading) {
-			Color.clear
-			EllipticalGradient(
-				colors: [color.opacity(InstallDrawerStyle.glowOpacity), color.opacity(0)],
-				center: .center,
-				startRadiusFraction: 0,
-				endRadiusFraction: 0.5
-			)
-			.frame(width: InstallDrawerStyle.glowSize.width, height: InstallDrawerStyle.glowSize.height)
-			.offset(x: InstallDrawerStyle.glowOffset.width, y: InstallDrawerStyle.glowOffset.height)
-		}
-		.clipShape(shape)
-		.animation(.easeInOut(duration: 0.4), value: job.iconColor)
-		.allowsHitTesting(false)
-		.accessibilityHidden(true)
-	}
-}
-
 // MARK: - Top part
 
 /// Grabber, header, then the state's own rows: the step bar and live line
@@ -439,13 +417,13 @@ private struct InstallDrawerTop: View {
 	var body: some View {
 		VStack(spacing: 0) {
 			Capsule()
-				.fill(InstallDrawerStyle.tertiary)
+				.fill(Color.primary)
 				.opacity(InstallDrawerStyle.grabberOpacity)
 				.frame(width: InstallDrawerStyle.grabberSize.width, height: InstallDrawerStyle.grabberSize.height)
 				.padding(.bottom, InstallDrawerStyle.grabberBottom)
 				.accessibilityHidden(true)
 
-			InstallDrawerHeader(job: job, leavesRoomForCancel: actions.cancel != nil)
+			InstallDrawerHeader(job: job, actions: actions, leavesRoomForCancel: actions.cancel != nil)
 
 			switch job.outcome {
 			case .running:
@@ -458,13 +436,19 @@ private struct InstallDrawerTop: View {
 					.padding(.top, InstallDrawerStyle.doneLineTop)
 				InstallDrawerButtons(job: job, actions: actions)
 					.padding(.top, InstallDrawerStyle.buttonsTop)
+			case .imported:
+				// Steps 3–10 stay not started: the bar says what happened.
+				InstallStepBar(job: job)
+					.padding(.top, InstallDrawerStyle.stepBarTop)
+				InstallStepLine(job: job, chrome: chrome)
+					.padding(.top, InstallDrawerStyle.stepLineTop)
 			case .failed:
 				InstallStepBar(job: job)
 					.padding(.top, InstallDrawerStyle.stepBarTop)
 				InstallStepLine(job: job, chrome: chrome)
 					.padding(.top, InstallDrawerStyle.stepLineTop)
 				InstallDrawerButtons(job: job, actions: actions)
-					.padding(.top, InstallDrawerStyle.buttonsTop)
+					.padding(.top, InstallDrawerStyle.failedButtonsTop)
 			}
 		}
 		.animation(InstallDrawerStyle.spring, value: job.outcome)
@@ -475,52 +459,31 @@ private struct InstallDrawerTop: View {
 
 private struct InstallDrawerHeader: View {
 	@ObservedObject var job: InstallJob
+	let actions: InstallDrawerActions
 	let leavesRoomForCancel: Bool
+
+	@Environment(\.installDrawerAccent) private var _accent
 
 	var body: some View {
 		HStack(spacing: InstallDrawerStyle.headerSpacing) {
 			InstallJobIconView(job: job, size: InstallDrawerStyle.iconSize, radius: InstallDrawerStyle.iconRadius)
 
 			VStack(alignment: .leading, spacing: 2) {
-				Text(job.appName)
-					.font(InstallDrawerStyle.nameFont)
-					.foregroundStyle(.primary)
-					.lineLimit(1)
-				Text(_stage)
-					.font(InstallDrawerStyle.stageFont)
-					.foregroundStyle(_stageColor)
-					.lineLimit(1)
+				HStack(spacing: InstallDrawerStyle.moreSpacing) {
+					Text(job.appName)
+						.font(InstallDrawerStyle.nameFont)
+						.foregroundStyle(.primary)
+						.lineLimit(1)
+						.layoutPriority(1)
+					if !actions.queued.isEmpty {
+						InstallDrawerMoreCapsule(queued: actions.queued, cancel: actions.cancelQueued)
+					}
+				}
+				InstallStageText(job: job)
 			}
 			.frame(maxWidth: .infinity, alignment: .leading)
-			.accessibilityElement(children: .combine)
 
 			_trailing()
-		}
-	}
-
-	private var _percent: Int {
-		Int((job.progress * 100).rounded())
-	}
-
-	private var _stage: String {
-		switch job.outcome {
-		case .running:
-			return job.currentStep?.kind.stageTitle ?? ""
-		case .completed:
-			return .localized("Installed to Home Screen")
-		case .failed:
-			if let step = job.steps.first(where: { $0.state == .failed }) {
-				return .localized("%@ failed", arguments: step.kind.title)
-			}
-			return .localized("Failed")
-		}
-	}
-
-	private var _stageColor: Color {
-		switch job.outcome {
-		case .running: return InstallDrawerStyle.secondaryText
-		case .completed: return InstallDrawerStyle.ok
-		case .failed: return InstallDrawerStyle.bad
 		}
 	}
 
@@ -528,19 +491,9 @@ private struct InstallDrawerHeader: View {
 	private func _trailing() -> some View {
 		switch job.outcome {
 		case .running:
-			(
-				Text(verbatim: "\(_percent)").font(InstallDrawerStyle.percentFont)
-				+ Text(verbatim: "%").font(InstallDrawerStyle.percentSignFont)
-			)
-			.monospacedDigit()
-			.foregroundStyle(InstallDrawerStyle.tint)
-			.contentTransition(.numericText())
-			.animation(.easeOut(duration: 0.25), value: _percent)
-			.lineLimit(1)
-			.fixedSize()
-			.padding(.trailing, leavesRoomForCancel ? InstallDrawerStyle.cancelClearance : 0)
-			.accessibilityLabel(Text(verbatim: "\(_percent)%"))
-		case .completed:
+			InstallDrawerPercent(progress: job.progress, color: _accent.color)
+				.padding(.trailing, leavesRoomForCancel ? InstallDrawerStyle.cancelClearance : 0)
+		case .completed, .imported:
 			Image(systemName: "checkmark.circle")
 				.font(.system(size: InstallDrawerStyle.outcomeGlyphSize, weight: .regular))
 				.foregroundStyle(InstallDrawerStyle.ok)
@@ -553,12 +506,157 @@ private struct InstallDrawerHeader: View {
 	}
 }
 
+/// "正在下载", "等待网络…", "等待系统安装", "已安装到主屏幕", "已导入资源库"…
+private struct InstallStageText: View {
+	@ObservedObject var job: InstallJob
+
+	var body: some View {
+		Text(_stage)
+			.font(InstallDrawerStyle.stageFont)
+			.foregroundStyle(_color)
+			.lineLimit(1)
+	}
+
+	private var _stage: String {
+		switch job.outcome {
+		case .running:
+			guard let step = job.steps.first(where: { $0.state == .running }) else {
+				// Unpacked, and waiting for the signing queue to reach it.
+				return job.hasFinished(.unpack) ? .localized("Waiting to sign") : (job.currentStep?.kind.stageTitle ?? "")
+			}
+			if step.kind == .download {
+				switch job.downloadPhase {
+				case .waitingForNetwork: return .localized("Waiting for the network…")
+				case .retrying: return .localized("Reconnecting…")
+				default: break
+				}
+			}
+			return step.kind.stageTitle
+		case .completed:
+			return .localized("Installed to Home Screen")
+		case .imported:
+			return .localized("Added to Library")
+		case .failed:
+			if let step = job.steps.first(where: { $0.state == .failed }) {
+				return .localized("%@ failed", arguments: step.displayTitle)
+			}
+			return .localized("Failed")
+		}
+	}
+
+	private var _color: Color {
+		switch job.outcome {
+		case .running: return InstallDrawerStyle.secondaryText
+		case .completed, .imported: return InstallDrawerStyle.ok
+		case .failed: return InstallDrawerStyle.bad
+		}
+	}
+}
+
+/// "还有 N 个" after the app's name. A menu of the jobs waiting their turn,
+/// each of which can be cancelled.
+private struct InstallDrawerMoreCapsule: View {
+	let queued: [InstallJob]
+	let cancel: ((InstallJob) -> Void)?
+
+	var body: some View {
+		Menu {
+			ForEach(queued) { job in
+				if let cancel {
+					Button(role: .destructive) {
+						cancel(job)
+					} label: {
+						Label(String.localized("Cancel %@", arguments: job.appName), systemImage: "xmark.circle")
+					}
+				} else {
+					Text(job.appName)
+				}
+			}
+		} label: {
+			Text(String.localized("%lld more", arguments: queued.count))
+				.font(InstallDrawerStyle.moreFont)
+				.foregroundStyle(InstallDrawerStyle.secondaryText)
+				.monospacedDigit()
+				.lineLimit(1)
+				.fixedSize()
+				.padding(InstallDrawerStyle.morePadding)
+				.background(Capsule().fill(InstallDrawerStyle.chip))
+				.contentShape(Capsule())
+		}
+		.menuStyle(.button)
+		.buttonStyle(.plain)
+		.accessibilityLabel(Text(String.localized("%lld more", arguments: queued.count)))
+	}
+}
+
+/// The big percentage. Redrawn at most every 0.25 s and only when the whole
+/// number changes, so the digits roll instead of flickering.
+private struct InstallDrawerPercent: View {
+	let progress: Double
+	let color: Color
+
+	@State private var _shown: Int?
+	@State private var _stamp: Date = .distantPast
+	@State private var _pending: Task<Void, Never>?
+
+	private var _target: Int {
+		// 100 only for an install that landed; the running job caps at 99.
+		min(99, Int((progress * 100).rounded(.down)))
+	}
+
+	var body: some View {
+		let value = _shown ?? _target
+		(
+			Text(verbatim: "\(value)").font(InstallDrawerStyle.percentFont)
+			+ Text(verbatim: "%").font(InstallDrawerStyle.percentSignFont)
+		)
+		.monospacedDigit()
+		.foregroundStyle(color)
+		.contentTransition(.numericText())
+		.lineLimit(1)
+		.fixedSize()
+		.accessibilityLabel(Text(verbatim: "\(value)%"))
+		.onAppear {
+			_shown = _target
+			_stamp = Date()
+		}
+		.onChange(of: _target) { _ in _refresh() }
+		.onDisappear {
+			_pending?.cancel()
+			_pending = nil
+		}
+	}
+
+	private func _refresh() {
+		guard _target != _shown else { return }
+		let elapsed = Date().timeIntervalSince(_stamp)
+		if elapsed >= InstallDrawerStyle.percentInterval {
+			_apply()
+			return
+		}
+		guard _pending == nil else { return }
+		_pending = Task { @MainActor in
+			try? await Task.sleep(nanoseconds: UInt64((InstallDrawerStyle.percentInterval - elapsed) * 1_000_000_000))
+			_pending = nil
+			guard !Task.isCancelled else { return }
+			_apply()
+		}
+	}
+
+	private func _apply() {
+		_stamp = Date()
+		guard _target != _shown else { return }
+		withAnimation(InstallDrawerStyle.percentAnimation) { _shown = _target }
+	}
+}
+
 // MARK: - Icon
 
 /// The app's icon from its uuid directory — values only, so a Library row
 /// deleted while the drawer is up does not take the icon with it. Without
-/// one: an accent tile with `app.dashed`. Reports the icon to the job, which
-/// works out its colour for the glow and the icon's shadow.
+/// one: an accent tile with `app.dashed` (`arrow.down` for a download that
+/// has no app yet). Reports the icon to the job, which reads its palette for
+/// the drawer's background.
 struct InstallJobIconView: View {
 	@ObservedObject var job: InstallJob
 	let size: CGFloat
@@ -572,7 +670,6 @@ struct InstallJobIconView: View {
 
 	var body: some View {
 		let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-		let shadow = job.iconColor.map(Color.init(uiColor:)) ?? InstallDrawerStyle.tint
 		Group {
 			if let image = job.presetIcon ?? _loader.image {
 				Image(uiImage: image)
@@ -581,7 +678,7 @@ struct InstallJobIconView: View {
 			} else {
 				ZStack {
 					InstallDrawerStyle.tint
-					Image(systemName: "app.dashed")
+					Image(systemName: job.downloadID != nil && job.iconDirectory == nil ? "arrow.down" : "app.dashed")
 						.font(.system(size: size * 0.46, weight: .medium))
 						.foregroundStyle(.white)
 				}
@@ -591,7 +688,7 @@ struct InstallJobIconView: View {
 		.clipShape(shape)
 		.overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
 		.shadow(
-			color: shadow.opacity(InstallDrawerStyle.iconShadowOpacity),
+			color: Color.black.opacity(InstallDrawerStyle.iconShadowOpacity),
 			radius: InstallDrawerStyle.iconShadowRadius,
 			x: 0,
 			y: InstallDrawerStyle.iconShadowY
@@ -620,18 +717,24 @@ struct InstallJobIconView: View {
 
 // MARK: - Step bar
 
-/// One segment per step: done in the accent, the current one breathing,
-/// the rest faint; the failed one red.
+/// One segment per step: done in the accent, the current one filling with
+/// its own progress (or breathing when it has none, or while the download
+/// waits for the network), the rest faint; the failed one red.
 private struct InstallStepBar: View {
 	@ObservedObject var job: InstallJob
+	@Environment(\.installDrawerAccent) private var _accent
 
 	var body: some View {
-		let currentID = job.outcome == .running ? job.currentStep?.id : nil
+		let currentID = job.outcome == .running ? job.steps.first(where: { $0.state == .running })?.id : nil
+		let waiting = job.downloadPhase == .waitingForNetwork || job.downloadPhase == .retrying
 		HStack(spacing: InstallDrawerStyle.segmentSpacing) {
 			ForEach(job.steps) { step in
+				let isCurrent = step.id == currentID
 				InstallStepSegment(
-					color: _color(for: step, isCurrent: step.id == currentID),
-					breathes: step.id == currentID
+					color: _color(for: step, isCurrent: isCurrent),
+					track: _accent.color.opacity(InstallDrawerStyle.segmentPendingOpacity),
+					fill: isCurrent ? job.runningFraction : nil,
+					breathes: isCurrent && (job.runningFraction == nil || waiting)
 				)
 			}
 		}
@@ -639,17 +742,20 @@ private struct InstallStepBar: View {
 	}
 
 	private func _color(for step: InstallStep, isCurrent: Bool) -> Color {
-		if isCurrent { return InstallDrawerStyle.tint }
+		if isCurrent { return _accent.color }
 		switch step.state {
-		case .done, .skipped, .running: return InstallDrawerStyle.tint
+		case .done, .skipped, .running: return _accent.color
 		case .failed: return InstallDrawerStyle.bad
-		case .pending: return InstallDrawerStyle.tint.opacity(InstallDrawerStyle.segmentPendingOpacity)
+		case .pending: return _accent.color.opacity(InstallDrawerStyle.segmentPendingOpacity)
 		}
 	}
 }
 
 private struct InstallStepSegment: View {
 	let color: Color
+	let track: Color
+	/// The current step's own fraction: the segment fills left to right.
+	let fill: Double?
 	let breathes: Bool
 
 	@Environment(\.accessibilityReduceMotion) private var _reduceMotion
@@ -657,29 +763,46 @@ private struct InstallStepSegment: View {
 
 	var body: some View {
 		let animates = breathes && !_reduceMotion
-		RoundedRectangle(cornerRadius: InstallDrawerStyle.segmentRadius, style: .continuous)
-			.fill(color)
-			.frame(height: InstallDrawerStyle.segmentHeight)
-			.opacity(animates && _dim ? InstallDrawerStyle.segmentBreathMin : 1)
-			.animation(
-				animates
-					? .easeInOut(duration: InstallDrawerStyle.segmentBreathPeriod / 2).repeatForever(autoreverses: true)
-					: .easeOut(duration: 0.2),
-				value: _dim
-			)
-			.onAppear { _dim = animates }
-			.onChange(of: animates) { _dim = $0 }
+		let shape = RoundedRectangle(cornerRadius: InstallDrawerStyle.segmentRadius, style: .continuous)
+		Group {
+			if let fill {
+				GeometryReader { geometry in
+					ZStack(alignment: .leading) {
+						shape.fill(track)
+						Rectangle()
+							.fill(color)
+							.frame(width: geometry.size.width * CGFloat(min(max(fill, 0), 1)))
+							.animation(.linear(duration: 0.25), value: fill)
+					}
+					.clipShape(shape)
+				}
+			} else {
+				shape.fill(color)
+			}
+		}
+		.frame(height: InstallDrawerStyle.segmentHeight)
+		.opacity(animates && _dim ? InstallDrawerStyle.segmentBreathMin : 1)
+		.animation(
+			animates
+				? .easeInOut(duration: InstallDrawerStyle.segmentBreathPeriod / 2).repeatForever(autoreverses: true)
+				: .easeOut(duration: 0.2),
+			value: _dim
+		)
+		.onAppear { _dim = animates }
+		.onChange(of: animates) { _dim = $0 }
 	}
 }
 
 // MARK: - Step line
 
-/// "第 6/10 步 · 签名 · 11.0s" while running, "用时 41 秒 · 10/10 步" when
-/// installed, the reason in red when it failed — with "查看日志 ⌃" on the
-/// right. The whole line toggles the log.
+/// "第 1/10 步 · 6.1 MB/s · 约 9 秒" while downloading, "第 6/10 步 · 签名 ·
+/// 11.0s" while signing, "第 10/10 步 · 请在系统弹窗中点“安装”" while waiting
+/// for iOS, "用时 41 秒 · 10/10 步" when installed, the reason in red when it
+/// failed — with "查看日志 ⌃" on the right. The whole line toggles the log.
 private struct InstallStepLine: View {
 	@ObservedObject var job: InstallJob
 	@ObservedObject var chrome: InstallDrawerChrome
+	@Environment(\.installDrawerAccent) private var _accent
 
 	var body: some View {
 		Button(action: chrome.toggleLog) {
@@ -703,16 +826,19 @@ private struct InstallStepLine: View {
 			TimelineView(.periodic(from: .now, by: 0.1)) { _ in
 				_runningText()
 					.lineLimit(1)
+					.truncationMode(.tail)
 			}
-		case .completed:
+		case .completed, .imported:
+			let done = job.steps.filter { $0.state == .done }.count
 			Text(String.localized(
 				"Took %ld s · %ld/%ld steps",
-				arguments: max(1, Int(job.elapsed().rounded())), job.steps.count, job.steps.count
+				arguments: max(1, Int(job.elapsed().rounded())), job.isCompleted ? job.steps.count : done, job.steps.count
 			))
 			.font(InstallDrawerStyle.stepLineFont)
 			.foregroundStyle(InstallDrawerStyle.secondaryText)
 			.monospacedDigit()
 			.lineLimit(1)
+			.truncationMode(.tail)
 		case let .failed(reason):
 			Text(reason)
 				.font(InstallDrawerStyle.stepLineFont)
@@ -726,9 +852,17 @@ private struct InstallStepLine: View {
 		let position = job.currentPosition
 		var tail = ""
 		if let step = job.currentStep {
-			tail = " · " + step.kind.title
-			if step.state == .running, let duration = step.duration {
-				tail += " · " + InstallLogFormat.duration(duration)
+			switch step.kind {
+			case .download where step.state == .running:
+				tail = " · " + (job.downloadLine ?? String.localized("Connecting…"))
+			case .install where step.state == .running && job.runningFraction == nil:
+				// Nothing from the system yet: it is waiting on the user.
+				tail = " · " + String.localized("Tap “Install” in the system prompt")
+			default:
+				tail = " · " + step.displayTitle
+				if step.state == .running, let duration = step.duration {
+					tail += " · " + InstallLogFormat.duration(duration)
+				}
 			}
 		}
 		return Text(String.localized("Step %ld/%ld", arguments: position.index, position.count))
@@ -749,7 +883,7 @@ private struct InstallStepLine: View {
 				.rotationEffect(.degrees(chrome.isExpanded ? 180 : 0))
 				.animation(InstallDrawerStyle.toggleRotation, value: chrome.isExpanded)
 		}
-		.foregroundStyle(InstallDrawerStyle.tint)
+		.foregroundStyle(_accent.color)
 		.fixedSize()
 	}
 }
@@ -759,11 +893,12 @@ private struct InstallStepLine: View {
 private struct InstallDrawerButtons: View {
 	@ObservedObject var job: InstallJob
 	let actions: InstallDrawerActions
+	@Environment(\.installDrawerAccent) private var _accent
 
 	var body: some View {
 		HStack(spacing: InstallDrawerStyle.buttonSpacing) {
 			switch job.outcome {
-			case .running:
+			case .running, .imported:
 				EmptyView()
 			case .completed:
 				_button(.localized("Done"), primary: false, action: actions.done)
@@ -773,7 +908,7 @@ private struct InstallDrawerButtons: View {
 			case .failed:
 				_button(.localized("Close"), primary: false, action: actions.close)
 				if let retry = actions.retry {
-					_button(.localized("Retry"), primary: true, action: retry)
+					_button(actions.retryTitle ?? .localized("Retry"), primary: true, action: retry)
 				}
 			}
 		}
@@ -783,9 +918,9 @@ private struct InstallDrawerButtons: View {
 		Button(action: action) {
 			Text(title)
 				.font(InstallDrawerStyle.buttonFont)
-				.foregroundStyle(primary ? Color.white : Color.primary)
+				.foregroundStyle(primary ? _accent.onColor : Color.primary)
 				.frame(maxWidth: .infinity, minHeight: InstallDrawerStyle.buttonHeight)
-				.background(Capsule().fill(primary ? InstallDrawerStyle.tint : InstallDrawerStyle.chip))
+				.background(Capsule().fill(primary ? _accent.color : InstallDrawerStyle.chip))
 				.contentShape(Capsule())
 		}
 		.buttonStyle(.plain)
@@ -1103,15 +1238,34 @@ struct AutoInstallDrawerRoot: View {
 
 	private func _actions(for job: InstallJob) -> InstallDrawerActions {
 		InstallDrawerActions(
-			cancel: {
-				AutoSignManager.shared.cancelDrawerJob(job)
+			// Not while unpacking: the import cannot be stopped halfway, and
+			// the queue picks the app up right after.
+			cancel: job.isRunning(.unpack) ? nil : {
+				InstallJobCenter.shared.cancel(job)
 				InstallDrawerPresenter.shared.dismiss(byUser: true)
 			},
 			done: { InstallDrawerPresenter.shared.dismiss(byUser: true) },
 			open: _openAction(for: job),
 			close: { InstallDrawerPresenter.shared.dismiss(byUser: true) },
-			retry: { AutoSignManager.shared.retryDrawerJob(job) }
+			retry: _retryAction(for: job),
+			retryTitle: job.downloadCanResume ? .localized("Continue") : nil,
+			queued: _center.queuedJobs,
+			cancelQueued: { InstallJobCenter.shared.cancel($0) }
 		)
+	}
+
+	/// A download that stopped and can pick up again: Continue. One that
+	/// failed before it reached the Library: nothing to retry from here (Get
+	/// starts it again). Anything after: the pipeline's own retry.
+	private func _retryAction(for job: InstallJob) -> (() -> Void)? {
+		if job.downloadCanResume, let download = job.download {
+			return { DownloadManager.shared.resume(download) }
+		}
+		let failedKind = job.steps.first(where: { $0.state == .failed })?.kind
+		if job.downloadID != nil, failedKind == .download || failedKind == .unpack {
+			return nil
+		}
+		return { AutoSignManager.shared.retryDrawerJob(job) }
 	}
 
 	private func _openAction(for job: InstallJob) -> (() -> Void)? {
@@ -1172,6 +1326,12 @@ final class InstallDrawerPresenter: NSObject {
 
 	/// Whether the drawer is up (or on its way up).
 	var isShowing: Bool { _validatedHost() != nil }
+
+	/// The user put this job (or its run) away: it does not come back on its
+	/// own, and does not keep a newer job out of the drawer.
+	func isPutAway(_ job: InstallJob) -> Bool {
+		_dismissedGroups.contains(job.groupID)
+	}
 
 	/// The host, if it is still presented. Something underneath it can be
 	/// dismissed (the sheet it was presented over) and take the drawer with
@@ -1241,11 +1401,24 @@ final class InstallDrawerPresenter: NSObject {
 	}
 
 	/// Close the drawer from one of its buttons, or because its job is over.
+	/// The next job waiting its turn comes up once this one is away.
 	func dismiss(byUser: Bool) {
 		if byUser, let job = InstallJobCenter.shared.drawerJob {
 			_dismissedGroups.insert(job.groupID)
 		}
 		_dismissHost(animated: true)
+		_showNextAfterExit()
+	}
+
+	/// After the exit animation (a host presented over one still on its way
+	/// out would be dismissed with it), bring up the next queued job.
+	private func _showNextAfterExit() {
+		DispatchQueue.main.asyncAfter(deadline: .now() + InstallDrawerStyle.exitDuration + 0.15) { [weak self] in
+			guard let self, self._validatedHost() == nil else { return }
+			if InstallJobCenter.shared.advance() {
+				self.presentIfPossible()
+			}
+		}
 	}
 
 	/// The app is going to the background. With the biometric lock on, the
@@ -1259,7 +1432,13 @@ final class InstallDrawerPresenter: NSObject {
 	func jobDidFinish(_ job: InstallJob) {
 		_retryTask?.cancel()
 		_retryTask = nil
-		guard job.isCompleted, _validatedHost() != nil, !_holdsOpen else { return }
+		// Ended while the drawer was put away: the next job waiting its turn
+		// may come up now.
+		if _validatedHost() == nil {
+			if InstallJobCenter.shared.advance() { presentIfPossible() }
+			return
+		}
+		guard job.endedWell, !_holdsOpen else { return }
 		// Finished while the user is elsewhere: the "Installed" drawer is what
 		// they come back to, and its few seconds start then.
 		guard UIApplication.shared.applicationState == .active else {
@@ -1273,7 +1452,7 @@ final class InstallDrawerPresenter: NSObject {
 	func appDidBecomeActive() {
 		if _autoDismissOnReturn {
 			_autoDismissOnReturn = false
-			if let job = InstallJobCenter.shared.drawerJob, job.isCompleted, _validatedHost() != nil {
+			if let job = InstallJobCenter.shared.drawerJob, job.endedWell, _validatedHost() != nil {
 				_scheduleAutoDismiss(for: job)
 				return
 			}
@@ -1284,13 +1463,15 @@ final class InstallDrawerPresenter: NSObject {
 	private func _scheduleAutoDismiss(for job: InstallJob) {
 		_autoDismissTask?.cancel()
 		_autoDismissTask = Task { @MainActor [weak self] in
-			try? await Task.sleep(nanoseconds: UInt64(InstallDrawerStyle.autoDismissDelay * 1_000_000_000))
+			let delay = job.isImported ? InstallDrawerStyle.importedDismissDelay : InstallDrawerStyle.autoDismissDelay
+			try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
 			guard !Task.isCancelled, let self,
 				  InstallJobCenter.shared.drawerJob === job,
 				  let host = self._host,
 				  // Someone reading the log keeps it.
 				  !host.chrome.isExpanded else { return }
 			self._dismissHost(animated: true)
+			self._showNextAfterExit()
 		}
 	}
 

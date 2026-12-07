@@ -70,10 +70,6 @@ struct FeatherApp: App {
 					.onOpenURL(perform: _handleURL)
 					.transition(.move(edge: .top).combined(with: .opacity))
 			}
-			// The download banner floats over the app instead of pushing it down.
-			.overlay(alignment: .top) {
-				DownloadHeaderView(downloadManager: downloadManager)
-			}
 			// The storefront's ground, behind the whole app, so every screen and
 			// every sheet is drawn on the same surface rather than each painting its
 			// own. A `background` and not a sibling in a stack, so it can never
@@ -85,7 +81,6 @@ struct FeatherApp: App {
 			// one, the iOS 27 blue otherwise. One colour, so the storefront's GET
 			// and the app's own buttons can never drift apart.
 			.tint(BS.accent)
-			.animation(.smooth, value: downloadManager.manualDownloads.description)
 			.onReceive(NotificationCenter.default.publisher(for: .heartbeatInvalidHost)) { _ in
 				DispatchQueue.main.async {
 					UIAlertController.showAlertWithOk(
@@ -120,6 +115,10 @@ struct FeatherApp: App {
 				// said. The SwiftUI half of the same answer is `preferredColorScheme`
 				// on this view.
 				_applyAppearance()
+
+				// Downloads are step 1 of the install drawer: every download the
+				// user starts by hand brings the drawer up at once.
+				InstallJobCenter.shared.followDownloads()
 
 				// The same accent SwiftUI draws with: the user's tint, or the
 				// iOS 27 blue. UIKit controls (alerts, context menus) resolve the
@@ -258,9 +257,6 @@ struct FeatherApp: App {
 	///                                          action pill exists in
 	///     -settings                            open Settings
 	///     -livedemo                            run the live-status rehearsal
-	///     -bannerdemo [-bannerhold <state>]    fake transfers in the download
-	///                                          banner (downloading, completed,
-	///                                          failed), no network needed
 	///     -liveshow <phase>                    hold one phase of the live card up,
 	///                                          so the island and the Lock Screen
 	///                                          can be looked at at rest
@@ -286,11 +282,16 @@ struct FeatherApp: App {
 	///                                          island can be asked to draw, at the
 	///                                          font the island draws it with
 	///     -drawerdemo                          drive the automatic install drawer
-	///                                          through every step with fake timing
-	///                                          (no certificate, no install)
+	///                                          through every step with fake timing,
+	///                                          starting with a fake download
+	///                                          (no network, certificate or install)
 	///     -drawerdemofail                      the same, ending in a signing failure
 	///     -drawerdemoexpand                    keep the drawer open at full height,
 	///                                          so the log can be looked at
+	///     -drawerdemodownloadonly              a download that ends in the Library
+	///                                          ("Added to Library", then away)
+	///     -drawerdemomulti                     two more downloads behind the first,
+	///                                          so the drawer says "2 more"
 	///
 	/// The `-download` hook waits, because the certificate import and the source
 	/// fetch above it are asynchronous and a transfer started before them would
@@ -311,10 +312,13 @@ struct FeatherApp: App {
 		// The automatic install drawer, without a certificate or a device: a
 		// fake job walks every step so the drawer and its log can be looked at
 		// in the simulator.
-		if arguments.contains("-drawerdemo") || arguments.contains("-drawerdemofail") {
+		let drawerDemoFlags = ["-drawerdemo", "-drawerdemofail", "-drawerdemodownloadonly", "-drawerdemomulti"]
+		if drawerDemoFlags.contains(where: { arguments.contains($0) }) {
 			InstallJobCenter.shared.runDemo(
 				fail: arguments.contains("-drawerdemofail"),
-				holdOpen: arguments.contains("-drawerdemoexpand")
+				holdOpen: arguments.contains("-drawerdemoexpand"),
+				downloadOnly: arguments.contains("-drawerdemodownloadonly"),
+				multi: arguments.contains("-drawerdemomulti")
 			)
 		}
 
@@ -383,18 +387,6 @@ struct FeatherApp: App {
 
 		if let raw = value(after: "-signmode"), let mode = BSSigningMode(rawValue: raw) {
 			BSPendingSign.shared.setMode(mode)
-		}
-
-		// The download banner, with fake transfers and no network: two
-		// downloading (stacked card), one completing, one failing resumable,
-		// on a loop. `-bannerhold downloading|completed|failed` stops the loop
-		// in that state for screenshots.
-		if arguments.contains("-bannerdemo") {
-			let hold = value(after: "-bannerhold")
-			Task { @MainActor in
-				try? await Task.sleep(nanoseconds: 1_000_000_000)
-				DownloadManager.shared._runBannerDemo(hold: hold)
-			}
 		}
 
 		// The signing option, on its own. A simulator has no signing

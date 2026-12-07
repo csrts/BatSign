@@ -62,10 +62,13 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	func extract() async throws {
 		// `ipa`/`tipa` are registered with Zip once, at launch (AppDelegate).
 		let download = self._download
-		// The install drawer's "Unpack" step starts here.
+		// The install drawer's "Unpack" step starts here. A download's own
+		// job (step 1) is linked to this import by the transfer's id, and from
+		// here on is found by the import's uuid.
 		let importUUID = self._uuid
+		let transferID = self._transferID
 		await MainActor.run {
-			InstallJobCenter.shared.noteUnpackStarted(appUUID: importUUID)
+			InstallJobCenter.shared.noteUnpackStarted(appUUID: importUUID, transferID: transferID)
 		}
 		
 		try await withCheckedThrowingContinuation { continuation in
@@ -312,6 +315,8 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 				detail: .localized("Waiting for you to sign"),
 				appID: id
 			)
+			// The drawer: "Added to Library", and away.
+			InstallJobCenter.shared.endAsImported(appUUID: uuid)
 			return
 		}
 
@@ -336,6 +341,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 			)
 			if !queued {
 				BSBulkSign.shared.markFailed(claim.itemID, reason: .localized("It could not be queued for signing"))
+				InstallJobCenter.shared.endAsImported(appUUID: uuid)
 			}
 			return
 		}
@@ -358,6 +364,9 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	/// unsigned in the Library is news, not a stuck progress ring.
 	@MainActor
 	private func _autoSignRefused(name: String, id: String, reason: String) {
+		// The app is in the Library either way: the drawer's download ends
+		// there ("Added to Library").
+		InstallJobCenter.shared.endAsImported(appUUID: _uuid)
 		LiveStatus.finish(success: false, appName: name, detail: reason, appID: id)
 		AutoSignManager.shared.announceDownloadRefused(name: name, identifier: id, message: reason)
 		// The import succeeded — the Library row exists — so this transfer's
