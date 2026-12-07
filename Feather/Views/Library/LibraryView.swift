@@ -24,6 +24,8 @@ struct LibraryView: View {
 	/// The picked apps, by uuid. A `Set` because the only questions ever asked
 	/// of it are membership and count.
 	@State private var _selection: Set<String> = []
+	/// The confirmation before the picked apps are deleted.
+	@State private var _isBatchDeleteConfirming = false
 
 	@State private var _selectedInfoAppPresenting: AnyApp?
 	@State private var _selectedSigningAppPresenting: AnyApp?
@@ -129,7 +131,8 @@ struct LibraryView: View {
 								title: _bulkTitle,
 								action: _startBulkSign,
 								selectAll: _toggleSelectAll,
-								cancel: _endSelecting
+								cancel: _endSelecting,
+								delete: { _isBatchDeleteConfirming = true }
 							)
 						}
 					}
@@ -190,6 +193,14 @@ struct LibraryView: View {
 					}
 			.refreshable {
 				await _checkForUpdates()
+			}
+			.alert(_batchDeleteTitle, isPresented: $_isBatchDeleteConfirming) {
+				Button(.localized("Delete"), role: .destructive) {
+					_deleteSelected()
+				}
+				Button(.localized("Cancel"), role: .cancel) {}
+			} message: {
+				Text(.localized("This removes them from BatSign's Library only. Apps already installed on this device are not uninstalled."))
 			}
 			.sheet(item: $_selectedInfoAppPresenting) { app in
 				LibraryInfoView(app: app.base)
@@ -613,6 +624,52 @@ extension LibraryView {
 		// none of those individual lines can. 
 		if started == 0 {
 			UINotificationFeedbackGenerator().notificationOccurred(.warning)
+		}
+	}
+
+	private var _batchDeleteTitle: String {
+		_selection.count == 1 ? .localized("Delete 1 App?") : String(localized: "Delete \(_selection.count) Apps?")
+	}
+
+	/// Deletes the picked apps the way a row's own Remove does, one by one.
+	///
+	/// An app that a job is still working on — queued, being signed, waiting in
+	/// the tray, or being installed — is left where it is: deleting it would pull
+	/// the package out from under the job. The list and the count follow the
+	/// store on their own.
+	private func _deleteSelected() {
+		let apps = _pickableApps.filter { _isPicked($0) }
+		guard !apps.isEmpty else { return }
+
+		var deleted = 0
+		var skipped = 0
+		for app in apps {
+			if AutoSignManager.shared.isBusyForDeletion(app) {
+				skipped += 1
+				continue
+			}
+			if let identifier = app.identifier {
+				BSInstallWatcher.shared.retireFromLibrary(identifier)
+			}
+			Storage.shared.deleteApp(for: app)
+			deleted += 1
+		}
+
+		_endSelecting()
+
+		if deleted > 0 {
+			BSHaptics.success()
+		}
+
+		guard skipped > 0 else { return }
+		let message: String = skipped == 1
+			? .localized("1 app was skipped because it is being signed or installed.")
+			: String(localized: "\(skipped) apps were skipped because they are being signed or installed.")
+		// After the confirmation has finished going away: an alert asked for
+		// while another is still dismissing is dropped.
+		Task { @MainActor in
+			try? await Task.sleep(nanoseconds: 450_000_000)
+			UIAlertController.showAlertWithOk(title: nil, message: message)
 		}
 	}
 
