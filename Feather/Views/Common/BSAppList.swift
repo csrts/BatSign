@@ -42,7 +42,7 @@ struct BSAppItem: Identifiable, Hashable {
 		if let developer = app.developer?.trimmingCharacters(in: .whitespacesAndNewlines), !developer.isEmpty {
 			return developer
 		}
-		return source.name ?? sourceURL?.host ?? "App"
+		return source.name ?? sourceURL?.host ?? .localized("App")
 	}
 }
 

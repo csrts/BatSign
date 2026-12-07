@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BA7519AC0000000000000021 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = BA7519AC0000000000000020 /* Localizable.xcstrings */; };
 	BA7519AC0000000000000013 /* BatSignLiveActivityBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA7519AC0000000000000012 /* BatSignLiveActivityBundle.swift */; };
 	BA7519AC000000000000000D /* BatSignLiveActivity.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BA7519AC0000000000000002 /* BatSignLiveActivity.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 	BA7519AC0000000000000011 /* DownloadActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA7519AC0000000000000010 /* DownloadActivityAttributes.swift */; };
@@ -28,6 +29,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		BA7519AC0000000000000020 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 	BA7519AC0000000000000012 /* BatSignLiveActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatSignActivityBundle.swift; sourceTree = "<group>"; };
 	BA7519AC0000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 	BA7519AC0000000000000002 /* BatSignLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BatSignLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -130,6 +132,7 @@
 		children = (
 			BA7519AC0000000000000012 /* BatSignLiveActivityBundle.swift */,
 			BA7519AC0000000000000014 /* Info.plist */,
+			BA7519AC0000000000000020 /* Localizable.xcstrings */,
 		);
 		path = BatSignLiveActivity;
 		sourceTree = "<group>";
@@ -286,6 +289,7 @@
 		isa = PBXResourcesBuildPhase;
 		buildActionMask = 2147483647;
 		files = (
+			BA7519AC0000000000000021 /* Localizable.xcstrings in Resources */,
 		);
 		runOnlyForDeploymentPostprocessing = 0;
 	};

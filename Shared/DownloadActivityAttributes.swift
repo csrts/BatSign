@@ -2,11 +2,17 @@
 //  DownloadActivityAttributes.swift
 //  Feather
 //
-//  The shape of the live download status, shared by the app that publishes it
-//  and the widget extension that draws it in the Dynamic Island and on the Lock
+//  The shape of the live job status, shared by the app that publishes it and
+//  the widget extension that draws it in the Dynamic Island and on the Lock
 //  Screen. This file is compiled into *both* targets — that is the contract; if
 //  the two sides ever disagree about the payload, the activity silently never
 //  renders.
+//
+//  The payload carries raw facts — a fraction, byte counts, a stage index, the
+//  moment the phase began — and the widget formats them. That keeps the payload
+//  small (well under ActivityKit's 4 KB) and lets the card move on its own:
+//  `Text(timerInterval:)` counts the elapsed time of a silent phase with no push
+//  at all.
 //
 //  It also carries the mark itself. The bat has to be visible on the island and
 //  on the Lock Screen, and a widget extension cannot load the app's own assets,
@@ -19,17 +25,21 @@ import ActivityKit
 import SwiftUI
 
 struct DownloadActivityAttributes: ActivityAttributes {
-	/// Everything that changes while the transfer runs. ActivityKit pushes a new
-	/// copy to the extension on every update, so it stays deliberately small.
+	/// Everything that changes while the job runs. ActivityKit pushes a new copy
+	/// to the extension on every update, so it stays deliberately small.
+	///
+	/// Decoding is tolerant: every field but the phase and the name has a
+	/// default, so a card started by an older build (which carried `detail`,
+	/// `wave` and `progressKnown`) still renders, and a newer payload landing on
+	/// it does too.
 	struct ContentState: Codable, Hashable {
-		enum Phase: String, Codable, Hashable {
+		/// Raw values are part of the wire format — do not rename them.
+		enum Phase: String, Codable, Hashable, CaseIterable {
 			case downloading
+			/// Shown as "Preparing": unpacking the package.
 			case unpacking
 			case signing
-			/// Re-signing an app that is already in the Library, because a newer
-			/// build of it was published. The same work as `signing` and named
-			/// differently on purpose: "Signing" is what a fresh install does,
-			/// and the user asked for this one with a tap on "Update".
+			/// Re-signing an app that is already in the Library.
 			case updating
 			case installing
 			case finished
@@ -37,36 +47,43 @@ struct DownloadActivityAttributes: ActivityAttributes {
 
 			var title: String {
 				switch self {
-				case .downloading: 	return "Downloading"
-				case .unpacking: 	return "Preparing"
-				case .signing: 		return "Signing"
-				case .updating: 	return "Updating"
-				case .installing: 	return "Installing"
-				case .finished: 	return "Installed"
-				case .failed: 		return "Failed"
+				case .downloading: 	return String(localized: "Downloading")
+				case .unpacking: 	return String(localized: "Preparing")
+				case .signing: 		return String(localized: "Signing")
+				case .updating: 	return String(localized: "Updating")
+				case .installing: 	return String(localized: "Installing")
+				case .finished: 	return String(localized: "Installed")
+				case .failed: 		return String(localized: "Failed")
 				}
 			}
 
-			/// What the compact island's trailing half can afford. The island is
-			/// one line tall and a few points wide, so a phase with no number of
-			/// its own is abbreviated rather than wrapped or clipped.
-		var compact: String {
-			switch self {
-			// Empty only when the download has a fraction of its own to show.
-			// A transfer with nothing to divide by lands here instead of on a
-			// percentage, and a bare "DL" is the honest short form of a job that
-			// is running and cannot be measured.
-			case .downloading: 	return "DL"
-			case .unpacking: 	return "PREP"
-				case .signing: 		return "SIGN"
-				case .updating: 	return "UPDT"
-				case .installing: 	return "INST"
+			/// A short label for places with no room for a title.
+			var compact: String {
+				switch self {
+				case .downloading: 	return String(localized: "DL", comment: "Compact Live Activity label: downloading")
+				case .unpacking: 	return String(localized: "PREP", comment: "Compact Live Activity label: preparing")
+				case .signing: 		return String(localized: "SIGN", comment: "Compact Live Activity label: signing")
+				case .updating: 	return String(localized: "UPDT", comment: "Compact Live Activity label: updating")
+				case .installing: 	return String(localized: "INST", comment: "Compact Live Activity label: installing")
 				case .finished: 	return "100%"
 				case .failed: 		return "!"
 				}
 			}
 
-			/// Whether the work is still moving, for the island's chrome.
+			/// The SF Symbol that stands for the phase.
+			var symbol: String {
+				switch self {
+				case .downloading: 	return "arrow.down.circle"
+				case .unpacking: 	return "archivebox"
+				case .signing: 		return "signature"
+				case .updating: 	return "arrow.triangle.2.circlepath"
+				case .installing: 	return "square.and.arrow.down"
+				case .finished: 	return "checkmark.circle.fill"
+				case .failed: 		return "exclamationmark.triangle.fill"
+				}
+			}
+
+			/// Whether the work is still moving.
 			var isActive: Bool {
 				switch self {
 				case .finished, .failed: return false
@@ -78,126 +95,264 @@ struct DownloadActivityAttributes: ActivityAttributes {
 		var phase: Phase
 		/// Name of the app being worked on.
 		var appName: String
-		/// 0…1 for everything that has a measurable amount of work.
+		/// 0…1. Meaningful only when `isDeterminate` is true.
 		var progress: Double
-		/// Whatever is worth saying underneath: "12.4 MB of 48.1 MB", "3 more
-		/// waiting", "Not enough storage".
-		var detail: String
-		/// How many other transfers are queued behind this one.
-		var queued: Int
+		/// Whether `progress` is a real fraction somebody measured.
+		var isDeterminate: Bool
 
-		/// How this job is being packaged, named the way the setting names it —
-		/// "Turbo", "Balanced", "Speed", "None" — plus the install route when
-		/// that is what is running. It is what makes the card adaptive: a Turbo
-		/// job packages for a long time and installs quickly, a Speed job the
-		/// other way round, and the island says which one it is rather than
-		/// showing the same three words for every mode.
-		///
-		/// Optional on purpose: a card left over from an older build of the app
-		/// decodes without it instead of failing to render at all.
+		/// The transfer's bytes, for the downloading phase. The widget formats
+		/// them; the app never sends a preformatted string.
+		var bytesDone: Int64?
+		var bytesTotal: Int64?
+		var bytesPerSecond: Double?
+
+		/// The signing pipeline's stage (`SigningHandler.Stage.rawValue`) and
+		/// where it sits, 1-based, in the stages of the phase.
+		var stage: String?
+		var stageIndex: Int?
+		var stageCount: Int?
+
+		/// When the current phase began. Drives the self-updating elapsed timer.
+		var phaseStartedAt: Date
+		/// When the job (the card) began.
+		var jobStartedAt: Date
+
+		/// "Turbo", "Balanced", "Speed", "None", or the install route.
 		var mode: String?
+		/// How many other jobs are queued behind this one.
+		var queued: Int
+		/// The app's place in a multi-sign run, 1-based, and the run's size.
+		var runIndex: Int?
+		var runTotal: Int?
+		/// Why the job failed. Set only on `.failed`.
+		var errorMessage: String?
 
-		/// Where the light is, 0…1 round the card, advanced by the app a little on
-		/// every state it hands over.
-		///
-		/// The highlight that circles the island is carried by this number, and the
-		/// number moves when the app has news: a byte count that changed, a phase
-		/// that changed, or the beat that keeps a silent phase from going stale.
-		/// The views glide to wherever it says — quickly while fractions are
-		/// arriving, slowly across the beat while they are not.
-		///
-		/// The two alternatives were both measured on a running simulator and both
-		/// are wrong. Pushing a fresh phase several times a second to keep the
-		/// light moving makes the card blink, because the system re-renders and
-		/// cross-fades a live activity on every update; letting the view animate
-		/// itself with a `repeatForever` animation ends the activity outright —
-		/// the card was gone three seconds into the silent signing phase.
-		///
-		/// So the light is honest: it travels while there is news to travel with
-		/// (during a transfer, a byte count changing once a second) and it drifts
-		/// on the beat while the job is silent, at one quarter turn per push. An
-		/// old card with no wave at all renders a still rim rather than failing to
-		/// draw.
-		var wave: Double?
+		init(
+			phase: Phase,
+			appName: String,
+			progress: Double = 0,
+			isDeterminate: Bool = false,
+			bytesDone: Int64? = nil,
+			bytesTotal: Int64? = nil,
+			bytesPerSecond: Double? = nil,
+			stage: String? = nil,
+			stageIndex: Int? = nil,
+			stageCount: Int? = nil,
+			phaseStartedAt: Date = Date(),
+			jobStartedAt: Date = Date(),
+			mode: String? = nil,
+			queued: Int = 0,
+			runIndex: Int? = nil,
+			runTotal: Int? = nil,
+			errorMessage: String? = nil
+		) {
+			self.phase = phase
+			self.appName = appName
+			self.progress = progress
+			self.isDeterminate = isDeterminate
+			self.bytesDone = bytesDone
+			self.bytesTotal = bytesTotal
+			self.bytesPerSecond = bytesPerSecond
+			self.stage = stage
+			self.stageIndex = stageIndex
+			self.stageCount = stageCount
+			self.phaseStartedAt = phaseStartedAt
+			self.jobStartedAt = jobStartedAt
+			self.mode = mode
+			self.queued = queued
+			self.runIndex = runIndex
+			self.runTotal = runTotal
+			self.errorMessage = errorMessage
+		}
 
-		/// Whether `progress` is a real fraction of a known amount of work.
-		///
-		/// False is a transfer with nothing to divide by: a chunked response, a
-		/// server that sent no length and a repository that declared no size. The
-		/// card then says the work is not measurable instead of printing "0%",
-		/// which is what a fraction of zero looks like — and which is what the
-		/// island used to sit on from the first byte of such a download to the
-		/// last, while the file was demonstrably arriving.
-		///
-		/// Optional on purpose, like `mode`: a card left over from an older build
-		/// decodes without it and is taken at face value.
-		var progressKnown: Bool?
+		private enum CodingKeys: String, CodingKey {
+			case phase, appName, progress, isDeterminate
+			case bytesDone, bytesTotal, bytesPerSecond
+			case stage, stageIndex, stageCount
+			case phaseStartedAt, jobStartedAt
+			case mode, queued, runIndex, runTotal, errorMessage
+		}
+
+		/// Keys only an older build wrote.
+		private enum LegacyKeys: String, CodingKey {
+			case progressKnown
+			case detail
+		}
+
+		init(from decoder: Decoder) throws {
+			let c = try decoder.container(keyedBy: CodingKeys.self)
+			let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+
+			phase = (try? c.decode(Phase.self, forKey: .phase)) ?? .downloading
+			appName = (try? c.decodeIfPresent(String.self, forKey: .appName)) ?? ""
+			progress = (try? c.decodeIfPresent(Double.self, forKey: .progress)) ?? 0
+
+			if let determinate = try? c.decodeIfPresent(Bool.self, forKey: .isDeterminate) {
+				isDeterminate = determinate
+			} else if let known = try? legacy.decodeIfPresent(Bool.self, forKey: .progressKnown) {
+				isDeterminate = known
+			} else {
+				// An old card that never said: only the phases that had a
+				// fraction of their own carried a real one.
+				isDeterminate = phase == .downloading || phase == .installing || phase == .finished
+			}
+
+			bytesDone = try? c.decodeIfPresent(Int64.self, forKey: .bytesDone)
+			bytesTotal = try? c.decodeIfPresent(Int64.self, forKey: .bytesTotal)
+			bytesPerSecond = try? c.decodeIfPresent(Double.self, forKey: .bytesPerSecond)
+			stage = try? c.decodeIfPresent(String.self, forKey: .stage)
+			stageIndex = try? c.decodeIfPresent(Int.self, forKey: .stageIndex)
+			stageCount = try? c.decodeIfPresent(Int.self, forKey: .stageCount)
+
+			let now = Date()
+			phaseStartedAt = (try? c.decodeIfPresent(Date.self, forKey: .phaseStartedAt)) ?? now
+			jobStartedAt = (try? c.decodeIfPresent(Date.self, forKey: .jobStartedAt)) ?? phaseStartedAt
+
+			mode = try? c.decodeIfPresent(String.self, forKey: .mode)
+			queued = (try? c.decodeIfPresent(Int.self, forKey: .queued)) ?? 0
+			runIndex = try? c.decodeIfPresent(Int.self, forKey: .runIndex)
+			runTotal = try? c.decodeIfPresent(Int.self, forKey: .runTotal)
+			errorMessage = try? c.decodeIfPresent(String.self, forKey: .errorMessage)
+			if errorMessage == nil, phase == .failed,
+			   let detail = try? legacy.decodeIfPresent(String.self, forKey: .detail), !detail.isEmpty {
+				errorMessage = detail
+			}
+		}
+
+		func encode(to encoder: Encoder) throws {
+			var c = encoder.container(keyedBy: CodingKeys.self)
+			try c.encode(phase, forKey: .phase)
+			try c.encode(appName, forKey: .appName)
+			try c.encode(progress, forKey: .progress)
+			try c.encode(isDeterminate, forKey: .isDeterminate)
+			try c.encodeIfPresent(bytesDone, forKey: .bytesDone)
+			try c.encodeIfPresent(bytesTotal, forKey: .bytesTotal)
+			try c.encodeIfPresent(bytesPerSecond, forKey: .bytesPerSecond)
+			try c.encodeIfPresent(stage, forKey: .stage)
+			try c.encodeIfPresent(stageIndex, forKey: .stageIndex)
+			try c.encodeIfPresent(stageCount, forKey: .stageCount)
+			try c.encode(phaseStartedAt, forKey: .phaseStartedAt)
+			try c.encode(jobStartedAt, forKey: .jobStartedAt)
+			try c.encodeIfPresent(mode, forKey: .mode)
+			try c.encode(queued, forKey: .queued)
+			try c.encodeIfPresent(runIndex, forKey: .runIndex)
+			try c.encodeIfPresent(runTotal, forKey: .runTotal)
+			try c.encodeIfPresent(errorMessage, forKey: .errorMessage)
+		}
 	}
 
-	/// Stable identity for the activity: one per download, keyed by the store app
-	/// id so a re-download reuses the same activity instead of stacking a second.
+	/// Stable identity for the activity: one per job, keyed by the store app id
+	/// so a re-download reuses the same activity instead of stacking a second.
 	var appID: String
 }
 
 // MARK: - Presentation helpers
 
 extension DownloadActivityAttributes.ContentState {
-	/// Whether `progress` is a true fraction of measurable work, or merely a
-	/// phase marker sitting at 1 because the work has no fraction to report.
-	///
-	/// The island draws the first as a bar and the second as an indeterminate
-	/// spinner: a bar that cannot move is a bar that lies.
-	var hasFraction: Bool {
-		if progressKnown == false { return false }
-		switch phase {
-		case .downloading, .installing, .finished: return true
-		case .unpacking, .signing, .updating, .failed: return false
-		}
-	}
-
-	/// What the island's trailing edge says. A phase with no fraction of its own
-	/// names itself rather than claiming a percentage it cannot know.
-	var percentText: String {
-		guard hasFraction else { return phase.title }
-
-		switch phase {
-		case .finished: return "100%"
-		case .failed: 	return "!"
-		default: 		return "\(Int((progress * 100).rounded()))%"
-		}
-	}
-
-	/// The same, cut down to what the compact island can hold.
-	var compactText: String {
-		guard hasFraction, phase == .downloading || phase == .installing else {
-			return phase.compact
-		}
-		return "\(Int((progress * 100).rounded()))%"
-	}
-
-	/// Clamped, because a progress value that is briefly out of range would make
-	/// the island's bar jump backwards.
+	/// Clamped, because a value briefly out of range would make the bar jump.
 	var clampedProgress: Double {
-		min(max(progress, 0), 1)
+		guard progress.isFinite else { return 0 }
+		return min(max(progress, 0), 1)
 	}
 
-	/// The line under the bar. The mode is appended rather than replacing the
-	/// detail: "12 MB of 40 MB · Turbo" tells the whole story of what the phone
-	/// is doing and why it is taking the time it is.
-	var subtitle: String {
-		guard let mode, !mode.isEmpty else { return detail }
-		guard !detail.isEmpty else { return mode }
-		return "\(detail) · \(mode)"
+	/// Whether the card should draw a measured fraction.
+	var showsFraction: Bool {
+		phase == .finished || (isDeterminate && phase != .failed)
 	}
 
-	/// Where the wave is, for the views that draw it. An old card that never
-	/// carried one sits still rather than failing to draw.
-	var wavePhase: Double {
-		guard let wave, wave.isFinite else { return 0 }
-		return wave.truncatingRemainder(dividingBy: 1) < 0
-			? wave.truncatingRemainder(dividingBy: 1) + 1
-			: wave.truncatingRemainder(dividingBy: 1)
+	/// The fraction to draw: 1 for a finished job.
+	var displayFraction: Double {
+		phase == .finished ? 1 : clampedProgress
 	}
+
+	/// Whether the phase has a stepped stage bar instead of a fraction.
+	var hasStages: Bool {
+		guard let stageIndex, let stageCount else { return false }
+		return stageCount > 0 && stageIndex > 0
+	}
+
+	/// "2/4", for a phase with stages.
+	var stageStepText: String? {
+		guard hasStages, let stageIndex, let stageCount else { return nil }
+		return "\(min(stageIndex, stageCount))/\(stageCount)"
+	}
+
+	/// The words for the current signing stage.
+	var stageTitle: String? {
+		guard let stage else { return nil }
+		switch stage {
+		case "preparing": return String(localized: "Preparing the package")
+		case "modifying": return String(localized: "Modifying the app")
+		case "sealing": return String(localized: "Sealing the signature")
+		case "finishing": return String(localized: "Finishing up")
+		default: return nil
+		}
+	}
+
+	/// "12.4 MB / 48 MB · 3.1 MB/s", or nil when there is no byte count.
+	var bytesLine: String? {
+		Self.bytesLine(done: bytesDone, total: bytesTotal, rate: bytesPerSecond)
+	}
+
+	static func bytesLine(done: Int64?, total: Int64?, rate: Double?) -> String? {
+		guard let done, done > 0 else { return nil }
+		let doneText = byteFormatter.string(fromByteCount: done)
+		var line: String
+		if let total, total > 0 {
+			let totalText = byteFormatter.string(fromByteCount: total)
+			line = String(localized: "\(doneText) / \(totalText)", comment: "Bytes downloaded / total bytes")
+		} else {
+			line = doneText
+		}
+		if let rate, rate.isFinite, rate > 1024 {
+			let rateText = byteFormatter.string(fromByteCount: Int64(rate))
+			line += " · " + String(localized: "\(rateText)/s", comment: "Transfer rate per second")
+		}
+		return line
+	}
+
+	/// "2 of 5" in a run, "+3 more" for a queue, else nil.
+	var queueLine: String? {
+		if let runIndex, let runTotal, runTotal > 1 {
+			return String(localized: "\(runIndex) of \(runTotal)", comment: "Position of the app in a multi-sign run")
+		}
+		if queued > 0 {
+			return String(localized: "+\(queued) more", comment: "Number of other jobs waiting")
+		}
+		return nil
+	}
+
+	/// The line under the bar: what is being measured, the stage, or why it
+	/// failed.
+	var secondaryLine: String {
+		switch phase {
+		case .failed:
+			return errorMessage ?? String(localized: "Something went wrong")
+		case .finished:
+			return String(localized: "Ready on your Home Screen")
+		case .downloading:
+			return bytesLine ?? String(localized: "Connecting…")
+		case .unpacking:
+			return String(localized: "Unpacking the app")
+		case .signing, .updating:
+			return stageTitle ?? (phase == .updating
+				? String(localized: "Signing the update")
+				: String(localized: "Signing the app"))
+		case .installing:
+			return isDeterminate
+				? String(localized: "Handing the package to iOS")
+				: String(localized: "Finishing…")
+		}
+	}
+
+	/// The formatter every byte count on the card goes through.
+	static let byteFormatter: ByteCountFormatter = {
+		let formatter = ByteCountFormatter()
+		formatter.countStyle = .file
+		formatter.allowedUnits = [.useKB, .useMB, .useGB]
+		formatter.isAdaptive = true
+		return formatter
+	}()
 }
 
 // MARK: - The mark
@@ -348,53 +503,24 @@ struct BatBadge: View {
 	}
 }
 
-// MARK: - The light
-//
-// One idea, five shapes: a light made of blues that travels around the card the
-// status is shown in, along the rail under it, through the bar the progress is
-// on, and as a soft field behind the words on the Lock Screen. Every one of them
-// is driven by the same number out of the content state, so no two of them can
-// disagree about where the light is.
-//
-// The colours are *mixed*, not picked. A ring of blues is sampled at a position
-// that moves with the wave, so what travels is not one blue band around a blue
-// ring but a hue that gives way to the next — cyan leaning into azure, azure
-// into indigo and back — which is the quality the light is for. Anything that
-// interpolates has to work in components rather than in `Color`s, because a
-// colour written down is a stop and what is wanted here is everything between
-// two stops.
 
-/// One colour of the light, in components, so two of them can be mixed.
+// MARK: - The palette
+//
+// The blues the brand is drawn in, and the one tint each phase is allowed to
+// take. Static colours only: a Live Activity is rendered as a snapshot and
+// ignores (iOS 16) or caps (iOS 17+) custom animations, so nothing here moves on
+// its own. Motion on the card comes from system transitions (numeric text,
+// symbol replacement) and the self-updating timer text.
+
+/// One colour of the palette, in components.
 struct BatHue {
 	var r: Double
 	var g: Double
 	var b: Double
 
 	var color: Color { Color(red: r, green: g, blue: b) }
-
-	func mixed(_ other: BatHue, _ t: Double) -> BatHue {
-		let u = min(max(t, 0), 1)
-		return BatHue(
-			r: r + (other.r - r) * u,
-			g: g + (other.g - g) * u,
-			b: b + (other.b - b) * u
-		)
-	}
-
-	/// The colour of a ring of hues at `t`, where the ring wraps: 0 and 1 are the
-	/// same place, which is what lets the light be sampled at `t + wave` forever
-	/// without a seam.
-	static func at(_ ring: [BatHue], _ t: Double) -> BatHue {
-		guard !ring.isEmpty else { return BatAura.azure }
-		let steps = Double(ring.count)
-		let scaled = (t - floor(t)) * steps
-		let index = Int(scaled) % ring.count
-		let next = (index + 1) % ring.count
-		return ring[index].mixed(ring[next], scaled - floor(scaled))
-	}
 }
 
-/// The blues, and how they move.
 enum BatAura {
 	static let azure = BatHue(r: 0.04, g: 0.52, b: 1.00)
 	static let cyan = BatHue(r: 0.24, g: 0.84, b: 1.00)
@@ -403,101 +529,21 @@ enum BatAura {
 	static let mint = BatHue(r: 0.29, g: 0.87, b: 0.50)
 	static let rose = BatHue(r: 1.00, g: 0.36, b: 0.36)
 
-	/// The ring one phase's light is made of.
-	///
-	/// Every one of these is a blue, and deliberately: the light says *how* the
-	/// job is going, and the words and the symbol say *what* it is doing. A green
-	/// wave on the transfer and a red one on the failure are the two exceptions,
-	/// because those two outcomes are the two a user must be able to read from
-	/// across a room.
-	static func ring(_ phase: DownloadActivityAttributes.ContentState.Phase) -> [BatHue] {
-		switch phase {
-		case .downloading:	return [azure, cyan, sky, azure]
-		case .unpacking:	return [cyan, sky, azure, cyan]
-		case .signing:		return [indigo, azure, cyan, indigo]
-		case .updating:		return [sky, azure, indigo, sky]
-		case .installing:	return [cyan, sky, azure, cyan]
-		case .finished:		return [mint, BatHue(r: 0.55, g: 0.95, b: 0.72), mint]
-		case .failed:		return [rose, BatHue(r: 1.00, g: 0.55, b: 0.45), rose]
-		}
-	}
-
-	/// The one colour the words on the card are allowed to take.
-	///
-	/// A single colour and not a gradient: this is what a percentage is printed
-	/// in, and a figure that shifts hue as it is read is a figure that is harder
-	/// to read for no gain. The movement belongs to the light around it.
+	/// The one colour the phase's words, symbol and bar are drawn in.
 	static func tint(_ phase: DownloadActivityAttributes.ContentState.Phase) -> Color {
 		switch phase {
-		case .finished:	return mint.color
-		case .failed:	return rose.color
+		case .finished:		return mint.color
+		case .failed:		return rose.color
 		case .unpacking:	return cyan.color
-		case .signing:	return indigo.color
+		case .signing:		return indigo.color
 		case .installing:	return sky.color
-		case .updating:	return sky.color
+		case .updating:		return sky.color
 		case .downloading:	return azure.color
 		}
 	}
-
-	/// The light across something long: a bar, a rail, the width of the card.
-	static func flow(
-		_ phase: DownloadActivityAttributes.ContentState.Phase,
-		wave: Double,
-		stops count: Int = 6
-	) -> LinearGradient {
-		let ring = ring(phase)
-		let stops = (0...max(count, 1)).map { step -> Gradient.Stop in
-			let t = Double(step) / Double(max(count, 1))
-			return Gradient.Stop(color: BatHue.at(ring, t + wave).color, location: t)
-		}
-		return LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
-	}
-
-	/// The light round an edge: a comet with a head and a tail, both of which
-	/// change hue as the head travels.
-	static func halo(
-		_ phase: DownloadActivityAttributes.ContentState.Phase,
-		wave: Double,
-		intensity: Double
-	) -> AngularGradient {
-		let ring = ring(phase)
-		let head = BatHue.at(ring, wave)
-		let tail = BatHue.at(ring, wave - 0.12)
-		let stops: [Gradient.Stop] = [
-			.init(color: tail.color.opacity(0), location: 0.00),
-			.init(color: tail.color.opacity(intensity * 0.28), location: 0.05),
-			.init(color: head.color.opacity(intensity * 0.85), location: 0.13),
-			.init(color: head.color.opacity(intensity), location: 0.17),
-			.init(color: BatHue.at(ring, wave + 0.10).color.opacity(intensity * 0.35), location: 0.26),
-			.init(color: head.color.opacity(0.04), location: 0.52),
-			.init(color: tail.color.opacity(0), location: 1.00)
-		]
-		return AngularGradient(stops: stops, center: .center, angle: .degrees(wave * 360))
-	}
-
-	/// How long a step of the light takes to travel.
-	///
-	/// The rule is one thing: a step has to finish crossing before the next push
-	/// arrives, or the movement is a stutter and the card looks like it is being
-	/// yanked rather than drifting. So it is measured against the cadence the
-	/// state actually arrives at, which is roughly once a second while a transfer
-	/// is moving — and once every twenty-five while the job is silent, because
-	/// that is the beat that keeps the card fresh and the wave rides on it.
-	static func glide(_ state: DownloadActivityAttributes.ContentState) -> Double {
-		state.hasFraction ? 0.9 : silentGlide
-	}
-
-	/// Matched to `LiveActivityController.keepFresh` — the beat the app pushes on
-	/// while a phase has nothing of its own to report. A shade under it, so the
-	/// light arrives before the next state does.
-	static let silentGlide: Double = 20
 }
 
 /// The soft light behind the mark, in the colour of whatever is running.
-///
-/// The one part of the light that is not motion but presence: it is what makes
-/// the badge read as lit rather than as pasted on, and it is what carries the
-/// phase's hue into the parts of the card that have no room for a bar.
 struct BatGlow: View {
 	var phase: DownloadActivityAttributes.ContentState.Phase
 	var size: CGFloat = 26
@@ -518,219 +564,5 @@ struct BatGlow: View {
 			)
 			.frame(width: size, height: size)
 			.blur(radius: size / 8)
-	}
-}
-
-/// A highlight travelling around the rim of a shape.
-///
-/// The stops matter more than the shape does. Almost the whole gradient is clear
-/// and one narrow band near its start is bright, so what moves around the edge is
-/// a comet rather than a ring that swaps colour; rotating the gradient's own
-/// angle is what moves it, which needs no second view and no layout of its own.
-/// Stop 0 and stop 1 are both clear, so the closed gradient has no seam.
-struct WaveRim<S: InsettableShape>: View {
-	var shape: S
-	var phase: DownloadActivityAttributes.ContentState.Phase
-	/// 0…1 round the rim.
-	var wave: Double
-	var lineWidth: CGFloat = 1
-	/// How bright the comet's head gets. The tail falls away from it.
-	var intensity: Double = 0.55
-	/// How long a step of the light takes to glide. See `BatAura.glide`.
-	var glide: Double = 0.9
-
-	var body: some View {
-		// The light moves when — and only when — the card is handed a new state,
-		// and the change is what carries it round.
-		//
-		// Both of the other arrangements have been tried against this one on a
-		// running simulator, and both are worse:
-		//
-		//  * pushing a fresh phase several times a second to move the light makes
-		//    the island blink, because the system re-renders and cross-fades a
-		//    live activity on every update it is handed;
-		//  * letting the view animate itself — a `repeatForever` rotation — ends
-		//    the activity outright. Measured, not guessed: with the self-animation
-		//    in place the card was gone (cards=0) three seconds into the silent
-		//    signing phase, and with it removed the same run held one card
-		//    throughout and ended clean.
-		//
-		// So the light is carried by real news, at the rate real news arrives:
-		// it travels while bytes are moving, and while the job is silent it drifts
-		// on the beat that keeps the card alive — one long, slow step every
-		// twenty-five seconds, which reads as breathing rather than as stutter
-		// because the step takes twenty of those seconds to complete.
-		shape
-			.strokeBorder(BatAura.halo(phase, wave: wave, intensity: intensity), lineWidth: lineWidth)
-			.animation(.linear(duration: glide), value: wave)
-	}
-}
-
-/// The same light, running along a rail instead of round a rim.
-///
-/// A wide, short card is no place for an angular gradient — the comet would
-/// crawl along the long edge and flash round the short ones. A band that crosses
-/// the rail and slides off the end reads as the same motion in the place the eye
-/// is already looking: the bar the progress is on.
-struct WaveRail: View {
-	var phase: DownloadActivityAttributes.ContentState.Phase
-	/// 0…1 across the rail.
-	var wave: Double
-	var height: CGFloat = 2
-	/// How much of the rail the band covers at once.
-	var width: Double = 0.34
-	var intensity: Double = 0.8
-	/// How long a step of the band takes to glide. Same reasoning as the rim's:
-	/// the motion is carried by the states the card is handed, not by the view.
-	var glide: Double = 0.9
-
-	var body: some View {
-		GeometryReader { geometry in
-			let span = max(geometry.size.width, 1)
-			let band = span * width
-			// The band starts fully off one end and finishes fully off the other,
-			// so it enters and leaves rather than appearing in place at 0.
-			let travel = span + band
-
-			Capsule()
-				.fill(Color.white.opacity(0.10))
-				.overlay(alignment: .leading) {
-					Capsule()
-						.fill(BatAura.flow(phase, wave: wave, stops: 4))
-						.opacity(intensity)
-						.frame(width: band)
-						.offset(x: travel * wave - band)
-						.animation(.linear(duration: glide), value: wave)
-				}
-				.clipShape(Capsule())
-		}
-		.frame(height: height)
-	}
-}
-
-/// The bar the job's progress is on.
-///
-/// Drawn rather than borrowed, for one reason that matters and one that is
-/// cosmetic. The reason: a measured fraction fills the bar, and a phase with
-/// nothing to measure fills nothing at all and sends a band of light down the
-/// track instead — the two states must not look alike, because the whole point
-/// of the honest card is that a figure nobody measured is never painted as a
-/// fraction somebody did.
-///
-/// The cosmetic one: the system's linear bar is a fixed picture, and this bar is
-/// where the light lives. It fills with a gradient that travels as the transfer
-/// does, and its leading edge glows, so a job that is moving looks like it is
-/// moving even in the fraction of a second between two numbers.
-struct AuraBar: View {
-	var phase: DownloadActivityAttributes.ContentState.Phase
-	var wave: Double
-	/// 0…1. Read only when `known` is true.
-	var progress: Double
-	/// Whether `progress` is a fraction somebody measured.
-	var known: Bool
-	var height: CGFloat = 6
-	var glide: Double = 0.9
-
-	var body: some View {
-		GeometryReader { geometry in
-			let span = max(geometry.size.width, 1)
-			let filled = max(span * min(max(progress, 0), 1), height)
-
-			ZStack(alignment: .leading) {
-				Capsule().fill(Color.white.opacity(0.12))
-
-				if known {
-					// The measured half: the fill, with a sheen that runs along
-					// it. The sheen is inside the fill's own capsule, so it can
-					// never be seen crossing the part that is not done.
-					Capsule()
-						.fill(BatAura.flow(phase, wave: wave))
-						.frame(width: filled)
-						.overlay(alignment: .leading) {
-							Rectangle()
-								.fill(
-									LinearGradient(
-										colors: [
-											.white.opacity(0),
-											.white.opacity(0.45),
-											.white.opacity(0)
-										],
-										startPoint: .leading,
-										endPoint: .trailing
-									)
-								)
-								.frame(width: filled * 0.55)
-								.offset(x: (filled + filled * 0.55) * wave - filled * 0.55)
-						}
-						.clipShape(Capsule())
-						.shadow(color: BatAura.tint(phase).opacity(0.45), radius: 2)
-				} else {
-					// Nothing to measure: no fill, and a band of light that
-					// passes through. Deliberately not a fill that creeps along
-					// on its own — that would be a number invented by a view.
-					Capsule()
-						.fill(BatAura.flow(phase, wave: wave, stops: 4))
-						.frame(width: span * 0.38)
-						.offset(x: (span + span * 0.38) * wave - span * 0.38)
-				}
-			}
-			.animation(.linear(duration: glide), value: wave)
-			.clipShape(Capsule())
-		}
-		.frame(height: height)
-	}
-}
-
-/// The light behind the Lock Screen card.
-///
-/// Three soft fields of the phase's own blues, drifting on the same wave as
-/// everything else. On the Lock Screen there is room for the light to be a place
-/// rather than an edge, and this is what makes the card look lit from within
-/// instead of tinted — the difference between a rectangle with a border and a
-/// thing that is glowing.
-///
-/// Positions come out of the wave, so nothing here animates itself: the fields
-/// move when the card is handed a state, and the glide carries them.
-struct AuroraField: View {
-	var phase: DownloadActivityAttributes.ContentState.Phase
-	var wave: Double
-	var glide: Double = 0.9
-
-	var body: some View {
-		GeometryReader { geometry in
-			let width = geometry.size.width
-			let height = geometry.size.height
-			let diameter = max(width, 180) * 0.95
-
-			ZStack {
-				ForEach(0..<3, id: \.self) { index in
-					let turn = (wave + Double(index) / 3).truncatingRemainder(dividingBy: 1)
-					let angle = turn * 2 * .pi
-					let hue = BatHue.at(BatAura.ring(phase), wave + Double(index) * 0.22)
-
-					Circle()
-						.fill(
-							RadialGradient(
-								colors: [
-									hue.color.opacity(0.50),
-									hue.color.opacity(0.16),
-									hue.color.opacity(0)
-								],
-								center: .center,
-								startRadius: 0,
-								endRadius: diameter / 2
-							)
-						)
-						.frame(width: diameter, height: diameter)
-						.offset(
-							x: cos(angle) * width * 0.34,
-							y: sin(angle * 0.8 + Double(index)) * height * 0.40
-						)
-				}
-			}
-			.frame(width: width, height: height)
-			.blur(radius: 20)
-			.animation(.easeInOut(duration: glide), value: wave)
-		}
 	}
 }

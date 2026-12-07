@@ -23,12 +23,12 @@ enum OneViewPhase: Equatable {
 
 	var buttonTitle: String {
 		switch self {
-		case .idle: return "Get"
+		case .idle: return .localized("Get")
 		case .downloading: return ""
-		case .preparing: return "Installing"
-		case .needsSign: return "Sign & Install"
-		case .ready: return "Install"
-		case .installed: return "Open"
+		case .preparing: return .localized("Installing")
+		case .needsSign: return .localized("Sign & Install")
+		case .ready: return .localized("Install")
+		case .installed: return .localized("Open")
 		}
 	}
 }
@@ -101,6 +101,7 @@ struct WSOneViewGetButton: View {
 	@State private var _speedText = ""
 	@State private var _presentingInstall = false
 	@State private var _presentingSign = false
+	@State private var _signedInstallApp: AnyApp?
 	@State private var _cancellable: AnyCancellable?
 	private var _speedometer = WSSpeedometer()
 
@@ -147,7 +148,7 @@ struct WSOneViewGetButton: View {
 							.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
 							.rotationEffect(.degrees(-90))
 							.frame(width: 31, height: 31)
-						Text(verbatim: "\(Int(_progress * 100))")
+						Text(verbatim: "\(safePercent(_progress))")
 							.font(.system(size: 9, weight: .bold).monospacedDigit())
 							.foregroundStyle(.tint)
 					}
@@ -221,10 +222,15 @@ struct WSOneViewGetButton: View {
 				InstallPreviewView(app: installed)
 			}
 		}
-		.fullScreenCover(isPresented: $_presentingSign) {
+		.fullScreenCover(isPresented: $_presentingSign, onDismiss: {
+			_signedInstallApp = SigningInstallRequest.take().map { AnyApp(base: $0) }
+		}) {
 			if let imported = _newestImported() {
 				SigningView(app: imported)
 			}
+		}
+		.sheet(item: $_signedInstallApp) { app in
+			InstallPreviewView(app: app.base)
 		}
 		.onAppear {
 			_startedAt = Date()
@@ -296,6 +302,7 @@ struct OneViewInstallView: View {
 	@State private var _startedAt = Date()
 	@State private var _presentingInstall = false
 	@State private var _signingApp: Imported?
+	@State private var _signedInstallApp: AnyApp?
 	@State private var _tappedGet = false
 
 	private var tracker: OneViewTracker {
@@ -395,8 +402,13 @@ struct OneViewInstallView: View {
 					InstallPreviewView(app: installed)
 				}
 			}
-			.fullScreenCover(item: $_signingApp) { imported in
+			.fullScreenCover(item: $_signingApp, onDismiss: {
+				_signedInstallApp = SigningInstallRequest.take().map { AnyApp(base: $0) }
+			}) { imported in
 				SigningView(app: imported)
+			}
+			.sheet(item: $_signedInstallApp) { app in
+				InstallPreviewView(app: app.base)
 			}
 			.onAppear { _startedAt = Date() }
 			.onChange(of: _phase) { newPhase in
@@ -431,7 +443,7 @@ extension OneViewInstallView {
 					}
 				} label: {
 					_prominentButton(
-						title: phase == .needsSign ? "Sign & Install" : "Get",
+						title: phase == .needsSign ? String.localized("Sign & Install") : String.localized("Get"),
 						systemImage: "arrow.down.circle.fill",
 						color: .accentColor
 					)
@@ -450,7 +462,7 @@ extension OneViewInstallView {
 						Text("Downloading")
 							.font(.subheadline.weight(.semibold))
 						Spacer()
-						Text(verbatim: "\(Int(download.overallProgress * 100))%")
+						Text(verbatim: "\(safePercent(download.overallProgress))%")
 							.font(.subheadline.weight(.semibold).monospacedDigit())
 							.contentTransition(.numericText())
 					}
@@ -458,7 +470,7 @@ extension OneViewInstallView {
 						.progressViewStyle(.linear)
 					HStack {
 						if download.totalBytes > 0 {
-							Text(verbatim: "\(download.bytesDownloaded.formattedByteCount) of \(download.totalBytes.formattedByteCount)")
+							Text(verbatim: String(localized: "\(download.bytesDownloaded.formattedByteCount) of \(download.totalBytes.formattedByteCount)"))
 						}
 						Spacer()
 						Button {
@@ -494,7 +506,7 @@ extension OneViewInstallView {
 				Button {
 					_presentingInstall = true
 				} label: {
-					_prominentButton(title: "Install Now", systemImage: "square.and.arrow.down.fill", color: .accentColor)
+					_prominentButton(title: .localized("Install Now"), systemImage: "square.and.arrow.down.fill", color: .accentColor)
 				}
 				.buttonStyle(.plain)
 				Text("Signed and ready. One tap to install.")
@@ -505,7 +517,7 @@ extension OneViewInstallView {
 				Button {
 					UIApplication.openApp(with: app.id ?? "")
 				} label: {
-					_prominentButton(title: "Open", systemImage: "app.badge.fill", color: .green)
+					_prominentButton(title: .localized("Open"), systemImage: "app.badge.fill", color: .green)
 				}
 				.buttonStyle(.plain)
 				Text("Installed on this device.")

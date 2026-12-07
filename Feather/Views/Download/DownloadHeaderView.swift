@@ -69,7 +69,7 @@ struct DownloadItemView: View {
 
 				Spacer()
 
-				Text(verbatim: "\(Int(overallProgress * 100))%")
+				Text(verbatim: "\(safePercent(overallProgress))%")
 					.font(.caption.weight(.semibold).monospacedDigit())
 					.foregroundStyle(.secondary)
 					.contentTransition(.numericText())
@@ -90,7 +90,7 @@ struct DownloadItemView: View {
 
 			HStack(spacing: 6) {
 				if totalBytes > 0 {
-					Text(verbatim: "\(bytesDownloaded.formattedByteCount) of \(totalBytes.formattedByteCount)")
+					Text(verbatim: String(localized: "\(bytesDownloaded.formattedByteCount) of \(totalBytes.formattedByteCount)"))
 				}
 				if !_speedText.isEmpty {
 					Text(verbatim: "• \(_speedText)")

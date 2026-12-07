@@ -12,6 +12,9 @@ import UserNotifications
 import OSLog
 
 class Download: Identifiable, @unchecked Sendable {
+	/// When this transfer was created, for the install drawer's "average
+	/// speed" line.
+	let createdAt = Date()
 	@Published var progress: Double = 0.0
 	@Published var bytesDownloaded: Int64 = 0
 	@Published var totalBytes: Int64 = 0
@@ -117,11 +120,11 @@ class Download: Identifiable, @unchecked Sendable {
 		guard rateIsCurrent, bytesPerSecond > 1024, totalBytes > 0, bytesDownloaded < totalBytes else { return nil }
 		let seconds = Double(totalBytes - bytesDownloaded) / bytesPerSecond
 		guard seconds.isFinite, seconds > 1 else { return nil }
-		if seconds < 60 { return "less than a minute left" }
+		if seconds < 60 { return .localized("less than a minute left") }
 		let minutes = Int((seconds / 60).rounded())
-		if minutes < 60 { return "about \(minutes) min left" }
+		if minutes < 60 { return String(localized: "about \(minutes) min left") }
 		let hours = Int((Double(minutes) / 60).rounded())
-		return "about \(hours) hr left"
+		return String(localized: "about \(hours) hr left")
 	}
 
 	/// One formatter for every byte count the transfer half prints, so the
@@ -163,6 +166,13 @@ class Download: Identifiable, @unchecked Sendable {
 	/// a late duplicate callback — the background session can deliver the same
 	/// finished file twice across a wake-up — cannot import the package twice.
 	var didStartProcessing = false
+
+	/// Limits `didWriteData` hops to the main thread (≈4 Hz). The live card is
+	/// itself spaced ≥2 s apart, so its cadence is unchanged; what goes away is
+	/// a full redraw of every observer per network chunk.
+	let transferThrottle = ProgressThrottle(interval: 0.25)
+	/// Same for unpacking (on 1% steps or 250 ms).
+	let unpackThrottle = ProgressThrottle(interval: 0.25, delta: 0.01)
 
 	let id: String
 	let url: URL
@@ -621,7 +631,7 @@ class DownloadManager: NSObject, ObservableObject {
 		guard download.resumeAttempts < Self.resumeAttempts else {
 			let moved = Download.byteFormatter.string(fromByteCount: download.bytesDownloaded)
 			Self.log.error("download: \(download.id.prefix(8), privacy: .public) stopped \(download.resumeAttempts, privacy: .public) times, last at \(moved, privacy: .public) — giving up")
-			_fail(download, reason: "The connection kept dropping after \(moved). Try again on a steadier network.")
+			_fail(download, reason: String(localized: "The connection kept dropping after \(moved). Try again on a steadier network."))
 			_drop(download)
 			return
 		}
@@ -655,7 +665,7 @@ class DownloadManager: NSObject, ObservableObject {
 				phase: .downloading,
 				appName: download.cardName,
 				progress: download.transferProgress,
-				detail: "Resuming…",
+				detail: .localized("Resuming…"),
 				progressKnown: download.expectedBytes > 0,
 				force: true,
 				appID: download.liveID,
@@ -697,7 +707,7 @@ class DownloadManager: NSObject, ObservableObject {
 				phase: .downloading,
 				appName: download.cardName,
 				progress: 0,
-				detail: "Connecting…",
+				detail: .localized("Connecting…"),
 				// A retry starts at no bytes, which is a real fraction only when
 				// there is a size to divide by. Without one, "0%" is the same lie
 				// the transfer's own ticks refuse to tell.
@@ -710,7 +720,7 @@ class DownloadManager: NSObject, ObservableObject {
 			return
 		}
 
-		_fail(download, reason: "The download never started. Check the connection and try again.")
+		_fail(download, reason: .localized("The download never started. Check the connection and try again."))
 		_drop(download)
 	}
 
@@ -948,7 +958,7 @@ class DownloadManager: NSObject, ObservableObject {
 		LiveStatus.begin(
 			appID: download.liveID,
 			appName: download.cardName,
-			detail: "Starting…",
+			detail: .localized("Starting…"),
 			queued: max(downloads.count - 1, 0),
 			bundleID: bundleID,
 			mode: CompressionMode.stored.label
@@ -972,7 +982,7 @@ class DownloadManager: NSObject, ObservableObject {
 		LiveStatus.begin(
 			appID: download.id,
 			appName: download.cardName,
-			detail: "Packaging…",
+			detail: .localized("Packaging…"),
 			queued: max(downloads.count - 1, 0),
 			mode: CompressionMode.stored.label
 		)
@@ -1073,7 +1083,7 @@ class DownloadManager: NSObject, ObservableObject {
 			LiveStatus.begin(
 				appID: download.liveID,
 				appName: download.cardName,
-				detail: "Resuming…",
+				detail: .localized("Resuming…"),
 				queued: max(downloads.count - 1, 0),
 				bundleID: download.bundleID,
 				mode: CompressionMode.stored.label
@@ -1095,7 +1105,7 @@ class DownloadManager: NSObject, ObservableObject {
 		LiveStatus.begin(
 			appID: download.liveID,
 			appName: download.cardName,
-			detail: "Resuming…",
+			detail: .localized("Resuming…"),
 			queued: max(downloads.count - 1, 0),
 			bundleID: download.bundleID,
 			mode: CompressionMode.stored.label
@@ -1244,7 +1254,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				DispatchQueue.main.async {
 					DownloadManager.shared._fail(
 						dl,
-						reason: err?.localizedDescription ?? "Couldn't open the package"
+						reason: err?.localizedDescription ?? .localized("Couldn't open the package")
 					)
 					DownloadManager.shared._drop(dl)
 				}
@@ -1254,26 +1264,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				DispatchQueue.main.async {
 					DownloadManager.shared._noteDelivered(dl)
 				}
-				// An update is re-signed and re-installed the same way a first
-			// install is, and it is named as the phase that exists for it: the
-			// user tapped "Update" on an app they already have, and the card
-			// says which of the two jobs this is. The transfer's own id is what
-			// says so — the id the updater starts its downloads under, and the
-			// one a manual update shares with it now.
-			let isUpdate = dl.id.hasPrefix(BatSignAuto.downloadPrefix)
-				|| dl.id.hasPrefix(BatSignAuto.manualUpdatePrefix)
-			LiveStatus.update(
-				phase: isUpdate ? .updating : .signing,
-				appName: dl.cardName,
-				progress: 0,
-				detail: isUpdate ? "Updating" : "Signing and installing",
-				// Signing has no fraction of its own, and a zero handed over
-				// without saying so is a zero the island may print.
-				progressKnown: false,
-				force: true,
-				appID: dl.liveID,
-				mode: CompressionMode.stored.label
-			)
+				// No card push here. By the time this runs the import has already
+				// handed the app to the signing queue (or to the tray, or been
+				// refused), and each of those paths sets its own card — a forced
+				// "Signing and installing" from here overwrote it.
 			}
 
 			DispatchQueue.main.async {
@@ -1318,7 +1312,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 	/// This does, and it is the only wording any path in this file may use for
 	/// that failure.
 	static let vanishedDownloadMessage =
-		"The finished download could not be found, and BatSign could not fetch it again. Try the download again."
+		String.localized("The finished download could not be found, and BatSign could not fetch it again. Try the download again.")
 
 	/// What the package did after it arrived, so the caller can act on the cause
 	/// rather than on a sentence about a file it cannot see.
@@ -1345,7 +1339,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 	/// The user-facing sentence for a staging failure.
 	static func stagingFailureMessage(_ error: Error) -> String {
 		if case StagingFailure.destination(let system) = error, !system.isEmpty {
-			return "The package arrived, but BatSign could not save it. \(system)"
+			return String(localized: "The package arrived, but BatSign could not save it. \(system)")
 		}
 		return vanishedDownloadMessage
 	}
@@ -1490,7 +1484,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		// zip library complaining later about a nine-byte "Not Found".
 		if let status = _serverStatus(for: downloadTask), !(200...299).contains(status) {
 			Self.log.error("download: the server answered HTTP \(status, privacy: .public) for \(download.cardName, privacy: .public)")
-			let reason = "The server answered HTTP \(status) for this file."
+			let reason = String(localized: "The server answered HTTP \(status) for this file.")
 			DispatchQueue.main.async { [weak self] in
 				guard let self else { return }
 				self._fail(download, reason: reason)
@@ -1559,7 +1553,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				// and its name is the one a future legitimate download would
 				// have been given.
 				try? FileManager.default.removeItem(at: destinationURL)
-				let reason = "The file the server sent is not an app package."
+				let reason = String.localized("The file the server sent is not an app package.")
 				DispatchQueue.main.async { [weak self] in
 					guard let self else { return }
 					self._fail(download, reason: reason)
@@ -1580,7 +1574,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				phase: .unpacking,
 				appName: download.cardName,
 				progress: 0,
-				detail: "Preparing the package",
+				detail: .localized("Preparing the package"),
 				progressKnown: false,
 				force: true,
 				appID: download.liveID,
@@ -1684,7 +1678,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				BSJobJournal.shared.clearIf(transferID: pending.transferID)
 				let name = pending.name ?? Self.displayName(for: URL(string: pending.url) ?? keep)
 				let identifier = pending.bundleID ?? pending.transferID
-				let reason = "The file the server sent is not an app package."
+				let reason = String.localized("The file the server sent is not an app package.")
 				DispatchQueue.main.async {
 					LiveStatus.finish(success: false, appName: name, detail: reason, appID: identifier)
 					AutoSignManager.shared.announceDownloadFailed(name: name, identifier: identifier, message: reason)
@@ -1712,7 +1706,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		LiveStatus.begin(
 			appID: cardID,
 			appName: cardName,
-			detail: "Preparing the package",
+			detail: .localized("Preparing the package"),
 			bundleID: pending.bundleID,
 			mode: CompressionMode.stored.label
 		)
@@ -1720,7 +1714,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			phase: .unpacking,
 			appName: cardName,
 			progress: 0,
-			detail: "Preparing the package",
+			detail: .localized("Preparing the package"),
 			progressKnown: false,
 			force: true,
 			appID: cardID,
@@ -1764,7 +1758,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				phase: isUpdate ? .updating : .signing,
 				appName: cardName,
 				progress: 0,
-				detail: isUpdate ? "Updating" : "Signing and installing",
+				detail: isUpdate ? String.localized("Updating") : String.localized("Signing and installing"),
 				progressKnown: false,
 				force: true,
 				appID: cardID,
@@ -1819,7 +1813,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			phase: .downloading,
 			appName: download.cardName,
 			progress: 0,
-			detail: "Fetching it again…",
+			detail: .localized("Fetching it again…"),
 			progressKnown: download.expectedBytes > 0,
 			force: true,
 			appID: download.liveID,
@@ -1866,10 +1860,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			phase: .downloading,
 			appName: download.cardName,
 			progress: download.transferProgress,
-			detail: Self.transferDetail(download),
 			progressKnown: total > 0,
 			appID: download.liveID,
-			mode: CompressionMode.stored.label
+			mode: CompressionMode.stored.label,
+			bytesDone: download.bytesDownloaded,
+			bytesTotal: total > 0 ? total : nil,
+			bytesPerSecond: download.rateIsCurrent ? download.bytesPerSecond : nil
 		)
 	}
 
@@ -1914,7 +1910,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 			guard Self._hasZipSignature(at: saved) else {
 				Self.log.error("download: the refetched file is not a zip archive — \(saved.lastPathComponent, privacy: .public)")
 				try? FileManager.default.removeItem(at: saved)
-				let reason = "The file the server sent is not an app package."
+				let reason = String.localized("The file the server sent is not an app package.")
 				_fail(download, reason: reason)
 				_drop(download)
 				return
@@ -1926,7 +1922,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				phase: .unpacking,
 				appName: download.cardName,
 				progress: 0,
-				detail: "Preparing the package",
+				detail: .localized("Preparing the package"),
 				progressKnown: false,
 				force: true,
 				appID: download.liveID,
@@ -1951,11 +1947,19 @@ extension DownloadManager: URLSessionDownloadDelegate {
 	static func rescueFailureMessage(_ error: Error) -> String {
 		let system = error.localizedDescription
 		guard !system.isEmpty else { return vanishedDownloadMessage }
-		return "BatSign fetched the package again and it still could not be saved. \(system)"
+		return String(localized: "BatSign fetched the package again and it still could not be saved. \(system)")
 	}
 
 	func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
 		guard let download = download(for: downloadTask) else { return }
+
+		// Throttled here, on the delegate queue, before the hop: the values are
+		// cumulative, so a skipped callback loses nothing the next one carries.
+		let fraction = totalBytesExpectedToWrite > 0
+			? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+			: 0
+		let isFinal = totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite
+		guard download.transferThrottle.shouldEmit(fraction, isFinal: isFinal) else { return }
 
 		DispatchQueue.main.async {
 			// Bytes are moving, so the transfer is running and the deadline for
@@ -2012,11 +2016,13 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				phase: .downloading,
 				appName: download.cardName,
 				progress: download.transferProgress,
-				detail: DownloadManager.transferDetail(download),
 				queued: max(self.downloads.count - 1, 0),
 				progressKnown: total > 0,
 				appID: download.liveID,
-				mode: CompressionMode.stored.label
+				mode: CompressionMode.stored.label,
+				bytesDone: download.bytesDownloaded,
+				bytesTotal: total > 0 ? total : nil,
+				bytesPerSecond: download.rateIsCurrent ? download.bytesPerSecond : nil
 			)
 		}
 	}
@@ -2103,7 +2109,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 					phase: .downloading,
 					appName: download.cardName,
 					progress: 0,
-					detail: "Starting…",
+					detail: .localized("Starting…"),
 					progressKnown: download.expectedBytes > 0,
 					force: true,
 					appID: download.liveID,
@@ -2174,9 +2180,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
 	/// the sentence was built around did not exist.
 	static func transferDetail(_ download: Download) -> String {
 		guard download.expectedBytes > 0 else {
-			guard download.bytesDownloaded > 0 else { return "Connecting…" }
+			guard download.bytesDownloaded > 0 else { return .localized("Connecting…") }
 			let done = Download.byteFormatter.string(fromByteCount: download.bytesDownloaded)
-			var detail = "\(done) downloaded"
+			var detail = String(localized: "\(done) downloaded")
 			if let speed = download.formattedSpeed {
 				detail += " · \(speed)"
 			}
@@ -2184,7 +2190,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		}
 		let done = Download.byteFormatter.string(fromByteCount: download.bytesDownloaded)
 		let total = Download.byteFormatter.string(fromByteCount: download.expectedBytes)
-		var detail = "\(done) of \(total)"
+		var detail = String(localized: "\(done) of \(total)")
 		if let speed = download.formattedSpeed {
 			detail += " · \(speed)"
 		}

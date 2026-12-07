@@ -53,7 +53,7 @@ extension AutoSignManager {
 		/// The run's own row for this app, so a completion settles the right one.
 		let itemID: String
 
-		var position: String { "\(index) of \(total)" }
+		var position: String { String(localized: "\(index) of \(total)") }
 
 		/// How many apps of the run are behind this one. This is what the card
 		/// shows as the island's "+5 more".
@@ -99,11 +99,11 @@ final class BSBulkSign: ObservableObject {
 		/// What the run's strip says for this row.
 		var note: String {
 			switch stage {
-			case .waiting: return "Waiting"
-			case .downloading: return "Downloading"
-			case .signing: return "Signing"
-			case .done: return "Signed"
-			case .failed: return reason ?? "Could not be signed"
+			case .waiting: return .localized("Waiting")
+			case .downloading: return .localized("Downloading")
+			case .signing: return .localized("Signing")
+			case .done: return .localized("Signed")
+			case .failed: return reason ?? .localized("Could not be signed")
 			}
 		}
 	}
@@ -121,7 +121,7 @@ final class BSBulkSign: ObservableObject {
 		var isOver: Bool { settled >= total }
 		var progress: Double { total == 0 ? 1 : Double(settled) / Double(total) }
 		/// Where the run is, for the strip's own line.
-		var position: String { "\(min(settled + 1, total)) of \(total)" }
+		var position: String { String(localized: "\(min(settled + 1, total)) of \(total)") }
 		var current: Item? { items.first { !$0.stage.isSettled } }
 	}
 
@@ -171,7 +171,7 @@ final class BSBulkSign: ObservableObject {
 			// signed — just not by this run, so this run does not wait for it.
 			if AutoSignManager.shared.isBusy(uuid) {
 				fresh.items[offset].stage = .done
-				fresh.items[offset].reason = "It was already being signed"
+				fresh.items[offset].reason = .localized("It was already being signed")
 				continue
 			}
 
@@ -188,7 +188,7 @@ final class BSBulkSign: ObservableObject {
 				queued += 1
 			} else {
 				fresh.items[offset].stage = .failed
-				fresh.items[offset].reason = "It could not be queued for signing"
+				fresh.items[offset].reason = .localized("It could not be queued for signing")
 			}
 		}
 
@@ -295,7 +295,7 @@ final class BSBulkSign: ObservableObject {
 	/// One app of a run is over, from the queue that signed it.
 	func noteFinished(batch: AutoSignManager.Batch, succeeded: Bool) {
 		guard run?.id == batch.id else { return }
-		_set(batch.itemID, stage: succeeded ? .done : .failed, reason: nil, failedReason: "It could not be signed")
+		_set(batch.itemID, stage: succeeded ? .done : .failed, reason: nil, failedReason: .localized("It could not be signed"))
 		_settleIfOver()
 	}
 
@@ -325,7 +325,7 @@ final class BSBulkSign: ObservableObject {
 			// it will finish, and the queue will say so when it does.
 			guard run.items[index].stage != .signing else { continue }
 			run.items[index].stage = .failed
-			run.items[index].reason = "Cancelled"
+			run.items[index].reason = .localized("Cancelled")
 		}
 
 		self.run = run
@@ -365,7 +365,7 @@ final class BSBulkSign: ObservableObject {
 
 			let item = current.items[index]
 			guard let url = item.downloadURL, let transferID = item.transferID else {
-				_fail(item.id, reason: "This app has no package to download")
+				_fail(item.id, reason: .localized("This app has no package to download"))
 				continue
 			}
 
@@ -390,12 +390,14 @@ final class BSBulkSign: ObservableObject {
 				phase: .downloading,
 				appName: item.name,
 				progress: 0,
-				detail: "\(index + 1) of \(current.total)",
+				detail: String(localized: "\(index + 1) of \(current.total)"),
 				queued: max(current.total - index - 1, 0),
 				progressKnown: false,
 				force: true,
 				appID: transferID,
-				mode: CompressionMode.stored.label
+				mode: CompressionMode.stored.label,
+				runIndex: index + 1,
+				runTotal: current.total
 			)
 
 			// Wait for the package to land — or for the transfer to go without
@@ -408,7 +410,7 @@ final class BSBulkSign: ObservableObject {
 
 				if !DownloadManager.shared.downloads.contains(where: { $0.id == transferID }) {
 					_pending[transferID] = nil
-					_fail(item.id, reason: "The download did not finish")
+					_fail(item.id, reason: .localized("The download did not finish"))
 					break
 				}
 
@@ -468,6 +470,6 @@ final class BSBulkSign: ObservableObject {
 	}
 
 	private static func _title(for count: Int) -> String {
-		count == 1 ? "Signing 1 app" : "Signing \(count) apps"
+		count == 1 ? .localized("Signing 1 app") : String(localized: "Signing \(count) apps")
 	}
 }

@@ -23,7 +23,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SOURCE="$ROOT/Feather/Backend/LiveActivity/DownloadActivityAttributes.swift"
+SOURCE="$ROOT/Shared/DownloadActivityAttributes.swift"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

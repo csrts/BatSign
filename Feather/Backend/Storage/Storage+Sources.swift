@@ -43,7 +43,7 @@ extension Storage {
 		
 		do {
 			if !deferSave {
-				try context.save()
+				if let error = saveContext() { throw error }
 				generator.impactOccurred()
 			}
 			completion(nil)

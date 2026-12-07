@@ -203,14 +203,14 @@ final class AutoUpdateManager: ObservableObject {
 		let updates = UpdateManager.shared.updates.values
 			.sorted { $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending }
 
-		ActivityLog.shared.log(.checked, app: "BatSign", detail: updates.isEmpty ? "all apps up to date" : "\(updates.count) found")
+		ActivityLog.shared.log(.checked, app: "BatSign", detail: updates.isEmpty ? .localized("all apps up to date") : String(localized: "\(updates.count) found"))
 
 		if updates.isEmpty {
 			_updateBadge(0)
 			if notifyWhenClean && !silent {
 				notify(
-					title: "All Apps Up to Date",
-					body: "Every app matches the latest version in its repository.",
+					title: .localized("All Apps Up to Date"),
+					body: .localized("Every app matches the latest version in its repository."),
 					identifier: "signos.updates.clean"
 				)
 			}
@@ -230,11 +230,11 @@ final class AutoUpdateManager: ObservableObject {
 				let trimmed = whatsNew.count > 120 ? String(whatsNew.prefix(120)) + "…" : whatsNew
 				body = "\(updates[0].appName) \(updates[0].remoteVersion): \(trimmed)"
 			} else if updates.count == 1 {
-				body = "\(updates[0].appName) has a new version available."
+				body = String(localized: "\(updates[0].appName) has a new version available.")
 			} else {
-				body = "\(updates.count) apps have new versions available."
+				body = String(localized: "\(updates.count) apps have new versions available.")
 			}
-			notify(title: "Updates Available", body: body, identifier: "signos.updates.available")
+			notify(title: .localized("Updates Available"), body: body, identifier: "signos.updates.available")
 			return updates.count
 		}
 
@@ -270,10 +270,12 @@ final class AutoUpdateManager: ObservableObject {
 
 		if started > 0 {
 			notify(
-				title: "Updating Apps",
+				title: .localized("Updating Apps"),
 				body: started == 1
-					? "Downloading \(updates.count == 1 ? updates[0].appName : "1 app") in the background."
-					: "Downloading \(started) app updates in the background.",
+					? (updates.count == 1
+						? String(localized: "Downloading \(updates[0].appName) in the background.")
+						: String.localized("Downloading 1 app in the background."))
+					: String(localized: "Downloading \(started) app updates in the background."),
 				identifier: "signos.updates.downloading"
 			)
 		}
@@ -469,8 +471,8 @@ final class AutoUpdateManager: ObservableObject {
 	// MARK: - Notifications
 
 	func requestNotificationAuthorization() {
-		let install = UNNotificationAction(identifier: "SIGNOS_INSTALL_ACTION", title: "Install", options: [.foreground])
-		let later = UNNotificationAction(identifier: "SIGNOS_LATER_ACTION", title: "Later", options: [])
+		let install = UNNotificationAction(identifier: "SIGNOS_INSTALL_ACTION", title: .localized("Install"), options: [.foreground])
+		let later = UNNotificationAction(identifier: "SIGNOS_LATER_ACTION", title: .localized("Later"), options: [])
 		UNUserNotificationCenter.current().setNotificationCategories([
 			UNNotificationCategory(identifier: "SIGNOS_INSTALL", actions: [install, later], intentIdentifiers: [])
 		])

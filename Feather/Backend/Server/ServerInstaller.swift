@@ -37,19 +37,76 @@ class ServerInstaller: Identifiable, ObservableObject {
 	/// so this is not cosmetic: see `setupApp`, which is where it is set.
 	var usesTLS = false
 
-	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) {
+	/// Manifest metadata, copied out of `app` here on the main thread.
+	///
+	/// `app` is a `viewContext` object and the routes run on NIO event loops;
+	/// reading it there was a cross-queue Core Data access. A nil value also used
+	/// to bridge to NSNull and make the manifest serialise to empty Data.
+	let manifestName: String
+	let manifestIdentifier: String
+	let manifestVersion: String
+	/// Built once after setup — the manifest and icons never change for the
+	/// lifetime of one server, and were re-rendered on every request.
+	private(set) var cachedManifestData = Data()
+	private(set) var cachedIconSmallData = Data()
+	private(set) var cachedIconLargeData = Data()
+
+	/// - Parameter startServer: false for the routes that never talk to the
+	///   local server (sharing, the pairing-tunnel installer): nothing is bound
+	///   and no event loops are spun up for them.
+	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel, startServer: Bool = true) {
 		self.app = app
 		self.viewModel = viewModel
+		self.manifestName = app.name ?? ""
+		self.manifestIdentifier = app.identifier ?? ""
+		self.manifestVersion = app.version ?? ""
+		guard startServer else { return }
 		_setup()
+		_buildCaches()
 		_configureRoutes()
+
+		// Fully Local hands installd an https link to this device. Without a
+		// TLS identity the link degrades to plain http://127.0.0.1, which
+		// installd will not fetch — the person sees "Cannot connect to
+		// 127.0.0.1" after confirming. Say what is missing instead, and start
+		// fetching an identity so the next attempt works.
+		if _server != nil, getServerMethod() == 0, !usesTLS {
+			startupError = NSError(
+				domain: "BatSign.Installation",
+				code: 13,
+				userInfo: [NSLocalizedDescriptionKey: String.localized("The certificate the local install server needs is missing or expired. BatSign is downloading a new one now; try again in a moment. If it keeps failing, go to Settings → Installation and tap Update SSL Certificates.")]
+			)
+			if let server = _server {
+				Self.shutdownDetached(server)
+			}
+			_server = nil
+			FR.ensureUsableSSLCertificate()
+			return
+		}
 
 		do {
 			try _server?.server.start()
 			_needsShutdown = _server != nil
 		} catch {
 			self.startupError = error
+			// The Application was created, so it must still be shut down: Vapor
+			// asserts on an un-shutdown Application in DEBUG and leaks its event
+			// loop group in Release.
+			if let server = _server {
+				Self.shutdownDetached(server)
+			}
 			_server = nil
 		}
+	}
+
+	private func _buildCaches() {
+		cachedIconSmallData = _createIcon(57)
+		cachedIconLargeData = _createIcon(512)
+		cachedManifestData = (try? PropertyListSerialization.data(
+			fromPropertyList: installManifest,
+			format: .xml,
+			options: .zero
+		)) ?? .init()
 	}
 
 	/// Whether the local install server came up. The other two install routes
@@ -106,12 +163,14 @@ class ServerInstaller: Identifiable, ObservableObject {
 				
 				return req.fileio.streamFile(
 					at: packageUrl.path
-				) { result in
+				) { [weak self] result in
+					// Weak: a strong capture here could make this NIO thread the
+					// one that releases the installer, running `deinit` off-main.
 					switch result {
 					case .success:
-						self._updateStatus(.installing)
+						self?._updateStatus(.installing)
 					case .failure(let error):
-						self._updateStatus(.broken(error))
+						self?._updateStatus(.broken(error))
 					}
 
 				}
@@ -125,17 +184,37 @@ class ServerInstaller: Identifiable, ObservableObject {
 		}
 	}
 	
+	/// Serial queue the Vapor applications are torn down on.
+	///
+	/// `Application.shutdown()` is synchronous and, for a `.createNew` event loop
+	/// group, ends in `syncShutdownGracefully` — which blocks the caller and traps
+	/// if the caller is one of that group's own event loops. `deinit` can run on
+	/// any thread (including a NIO one when a route handler drops the last
+	/// reference), so shutdown is never done inline: the application is handed to
+	/// this queue, which is neither main nor an event loop.
+	private static let _shutdownQueue = DispatchQueue(label: "app.batsign.installer.shutdown", qos: .utility)
+
+	/// Shuts an Application down off the calling thread (see `_shutdownQueue`).
+	static func shutdownDetached(_ server: Application, stopServer: Bool = false) {
+		_shutdownQueue.async {
+			if stopServer {
+				server.server.shutdown()
+			}
+			server.shutdown()
+		}
+	}
+
 	private func _shutdownServer() {
-		guard _needsShutdown else { return }
+		guard _needsShutdown, let server = _server else { return }
 		
 		_needsShutdown = false
-		_server?.server.shutdown()
-		_server?.shutdown()
+		Self.shutdownDetached(server, stopServer: true)
 	}
 	
 	private func _updateStatus(_ newStatus: InstallerStatusViewModel.InstallerStatus) {
+		let viewModel = self.viewModel
 		DispatchQueue.main.async {
-			self.viewModel.status = newStatus
+			viewModel.status = newStatus
 		}
 	}
 		

@@ -72,8 +72,8 @@ struct UpdatesView: View {
 					if _showEmpty {
 						WSEmptyState(
 							icon: "checkmark.seal.fill",
-							title: "All Apps Up to Date",
-							message: "Updates from your repositories will appear here automatically."
+							title: .localized("All Apps Up to Date"),
+							message: .localized("Updates from your repositories will appear here automatically.")
 						)
 					}
 				}
@@ -146,7 +146,7 @@ struct UpdatesView: View {
 
 				Spacer()
 
-				WSActionButton(title: "Check") {
+				WSActionButton(title: .localized("Check")) {
 					Task { await autoUpdateManager.checkNow(notifyWhenClean: false) }
 				}
 			}
@@ -167,8 +167,8 @@ struct UpdatesView: View {
 	@ViewBuilder
 	private func _availableUpdates() -> some View {
 		VStack(alignment: .leading, spacing: WSSpacing.md) {
-			WSSectionHeader(title: "Available Updates")
-			WSSectionTitle(title: "", actionTitle: "Update All") { _downloadAll(_sortedUpdates) }
+			WSSectionHeader(title: .localized("Available Updates"))
+			WSSectionTitle(title: "", actionTitle: .localized("Update All")) { _downloadAll(_sortedUpdates) }
 
 			VStack(spacing: WSSpacing.sm + 2) {
 				ForEach(_sortedUpdates, id: \.id) { update in
@@ -206,10 +206,10 @@ struct UpdatesView: View {
 			// — "Update" and all — while the same job was already running under
 			// it, and the only place the download showed was the activity list.
 			if let download = downloadManager.getDownload(by: "\(BatSignAuto.manualUpdatePrefix)_\(update.localUUID)") {
-				WSActionButton(title: "Downloading", isDisabled: true) {}
+				WSActionButton(title: .localized("Downloading"), isDisabled: true) {}
 					.opacity(0.6)
 			} else {
-				WSActionButton(title: "Update") { _download(update) }
+				WSActionButton(title: .localized("Update")) { _download(update) }
 			}
 		}
 		.padding(WSSpacing.cardPadding)
@@ -240,7 +240,7 @@ struct UpdatesView: View {
 	@ViewBuilder
 	private func _activitySection() -> some View {
 		VStack(alignment: .leading, spacing: WSSpacing.md) {
-			WSSectionHeader(title: "Activity")
+			WSSectionHeader(title: .localized("Activity"))
 
 			VStack(spacing: WSSpacing.sm + 2) {
 				if let job = autoSignManager.currentJob {
@@ -264,7 +264,7 @@ struct UpdatesView: View {
 				.frame(width: 30)
 
 			VStack(alignment: .leading, spacing: 2) {
-				Text(job.appName ?? "Unknown")
+				Text(job.appName ?? .localized("Unknown"))
 					.font(.body.weight(.semibold))
 					.foregroundStyle(.primary)
 					.lineLimit(1)
@@ -286,7 +286,7 @@ struct UpdatesView: View {
 	@ViewBuilder
 	private func _recentSection() -> some View {
 		VStack(alignment: .leading, spacing: WSSpacing.md) {
-			WSSectionHeader(title: "Recently Updated")
+			WSSectionHeader(title: .localized("Recently Updated"))
 
 			VStack(spacing: WSSpacing.sm + 2) {
 				ForEach(_recentlyUpdated, id: \.uuid) { app in
@@ -294,7 +294,7 @@ struct UpdatesView: View {
 						FRAppIconView(app: app, size: 57)
 
 						VStack(alignment: .leading, spacing: 3) {
-							Text(app.name ?? "Unknown")
+							Text(app.name ?? .localized("Unknown"))
 								.font(.body.weight(.semibold))
 								.foregroundStyle(.primary)
 								.lineLimit(1)
@@ -309,7 +309,7 @@ struct UpdatesView: View {
 
 						Spacer()
 
-						WSActionButton(title: "Open") {
+						WSActionButton(title: .localized("Open")) {
 							UIApplication.openApp(with: app.identifier ?? "")
 						}
 					}
@@ -327,7 +327,7 @@ struct UpdatesView: View {
 		let rows = _heldApps()
 		if !rows.isEmpty {
 			VStack(alignment: .leading, spacing: WSSpacing.md) {
-				WSSectionHeader(title: "Held & Skipped")
+				WSSectionHeader(title: .localized("Held & Skipped"))
 
 				VStack(spacing: WSSpacing.sm + 2) {
 					ForEach(rows, id: \.identifier) { row in
@@ -342,14 +342,14 @@ struct UpdatesView: View {
 									.font(.body.weight(.semibold))
 									.foregroundStyle(.primary)
 									.lineLimit(1)
-								Text(verbatim: row.held ? "Updates held" : "Skipped \(row.skipped ?? "")")
+								Text(verbatim: row.held ? String.localized("Updates held") : String(localized: "Skipped \(row.skipped ?? "")"))
 									.font(WSType.micro)
 									.foregroundStyle(.secondary)
 							}
 
 							Spacer()
 
-							WSActionButton(title: row.held ? "Resume" : "Unskip", style: .quiet) {
+							WSActionButton(title: row.held ? String.localized("Resume") : String.localized("Unskip"), style: .quiet) {
 								if row.held {
 									updateManager.setHeld(false, for: row.identifier)
 								} else {
@@ -450,7 +450,7 @@ struct WSDownloadCard: View {
 
 				Spacer()
 
-				Text(verbatim: "\(Int(download.overallProgress * 100))%")
+				Text(verbatim: "\(safePercent(download.overallProgress))%")
 					.font(.caption.weight(.semibold).monospacedDigit())
 					.foregroundStyle(.secondary)
 					.contentTransition(.numericText())

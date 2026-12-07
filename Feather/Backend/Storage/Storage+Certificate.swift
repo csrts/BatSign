@@ -70,15 +70,31 @@ extension Storage {
 	func revokagedCertificate(for cert: CertificatePair) {
 		guard !cert.revoked else { return }
 		
-		Zsign.checkRevokage(
-			provisionPath: Storage.shared.getFile(.provision, from: cert)?.path ?? "",
-			p12Path: Storage.shared.getFile(.certificate, from: cert)?.path ?? "",
-			p12Password: cert.password ?? ""
-		) { (status, _, _) in
-			if status == 1 {
-				DispatchQueue.main.async {
-					cert.revoked = true
-					self.saveContext()
+		// Values are read here, on the caller's (main) queue; the check itself —
+		// PKCS#12 decode with the legacy KDF plus CMS parsing — used to run
+		// synchronously on main for every certificate, and now runs detached.
+		let provisionPath = Storage.shared.getFile(.provision, from: cert)?.path ?? ""
+		let p12Path = Storage.shared.getFile(.certificate, from: cert)?.path ?? ""
+		let password = cert.password ?? ""
+		let objectID = cert.objectID
+
+		Task.detached(priority: .utility) {
+			Zsign.checkRevokage(
+				provisionPath: provisionPath,
+				p12Path: p12Path,
+				p12Password: password
+			) { (status, _, _) in
+				if status == 1 {
+					DispatchQueue.main.async {
+						guard
+							let current = try? self.context.existingObject(with: objectID) as? CertificatePair,
+							!current.isDeleted
+						else {
+							return
+						}
+						current.revoked = true
+						self.saveContext()
+					}
 				}
 			}
 		}

@@ -44,8 +44,8 @@ enum BSSigningMode: String, CaseIterable, Identifiable, Codable {
 
 	var title: String {
 		switch self {
-		case .oneAtATime: return "One at a Time"
-		case .collect: return "Collect, Then Sign Together"
+		case .oneAtATime: return .localized("One at a Time")
+		case .collect: return .localized("Collect, Then Sign Together")
 		}
 	}
 }
@@ -139,9 +139,13 @@ final class BSPendingSign: ObservableObject {
 	/// False in either of the two cases where the caller should sign it the way
 	/// it always has: the person is on the one-at-a-time system, or this app is
 	/// already waiting.
+	///
+	/// `force` holds the app whatever the mode says — used for downloads that
+	/// were started by an outside link and must not be signed or installed
+	/// until the person confirms.
 	@discardableResult
-	func collect(uuid: String, name: String, identifier: String?) -> Bool {
-		guard isCollecting, !uuid.isEmpty else { return false }
+	func collect(uuid: String, name: String, identifier: String?, force: Bool = false) -> Bool {
+		guard isCollecting || force, !uuid.isEmpty else { return false }
 		guard !items.contains(where: { $0.uuid == uuid }) else { return false }
 
 		let wasEmpty = items.isEmpty
@@ -157,6 +161,32 @@ final class BSPendingSign: ObservableObject {
 		// the strip says the count — but a tray that fills over days asks
 		// again the next time it starts from nothing.
 		if wasEmpty { isAsking = true }
+		return true
+	}
+
+	// MARK: Transfers that need a confirmation
+
+	private static let _confirmKey = "Feather.pendingSign.confirmTransfers"
+
+	/// Marks a transfer (by its id) whose app must be held in the tray rather
+	/// than signed automatically. Persisted, so a transfer resumed after the
+	/// process was killed is still held.
+	func requireConfirmation(forTransfer id: String) {
+		var ids = UserDefaults.standard.stringArray(forKey: Self._confirmKey) ?? []
+		guard !ids.contains(id) else { return }
+		ids.append(id)
+		// Bounded: a transfer that never completes must not grow this forever.
+		if ids.count > 50 { ids.removeFirst(ids.count - 50) }
+		UserDefaults.standard.set(ids, forKey: Self._confirmKey)
+	}
+
+	/// Whether this transfer needs a confirmation; the mark is consumed.
+	func takeConfirmationHold(forTransfer id: String?) -> Bool {
+		guard let id, !id.isEmpty else { return false }
+		var ids = UserDefaults.standard.stringArray(forKey: Self._confirmKey) ?? []
+		guard let index = ids.firstIndex(of: id) else { return false }
+		ids.remove(at: index)
+		UserDefaults.standard.set(ids, forKey: Self._confirmKey)
 		return true
 	}
 
@@ -244,7 +274,7 @@ final class BSPendingSign: ObservableObject {
 	// MARK: - Storage
 
 	private static func _title(for count: Int) -> String {
-		count == 1 ? "Sign 1 App" : "Sign \(count) Apps"
+		count == 1 ? .localized("Sign 1 App") : String(localized: "Sign \(count) Apps")
 	}
 
 	private func _persist() {

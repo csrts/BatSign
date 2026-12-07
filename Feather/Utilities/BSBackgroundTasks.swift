@@ -335,7 +335,12 @@ final class BSBackgroundTasks {
 				task.setTaskCompleted(success: false)
 				return
 			}
-			Task { @MainActor in await shared._handleContinuation(task) }
+			// The expiration handler is installed here, on the scheduler's own
+			// queue, before anything waits for the main actor: a task that expires
+			// while the hop is pending must still have a handler to end it.
+			let completion = ProcessingCompletion(task)
+			task.expirationHandler = { completion.expire() }
+			Task { @MainActor in await shared._handleContinuation(task, completion: completion) }
 		}
 
 		log.notice("background: processing handler registered")
@@ -380,9 +385,7 @@ final class BSBackgroundTasks {
 	// MARK: - Waking up
 
 	/// The system has woken the app to finish what it was doing.
-	private func _handleContinuation(_ task: BGProcessingTask) async {
-		let completion = ProcessingCompletion(task)
-		task.expirationHandler = { completion.expire() }
+	private func _handleContinuation(_ task: BGProcessingTask, completion: ProcessingCompletion) async {
 
 		// The request has been consumed; ask for the next chance before doing
 		// anything that can fail, so work interrupted twice is still asked for
@@ -452,7 +455,7 @@ final class BSBackgroundTasks {
 			AutoSignManager.shared.announceDownloadFailed(
 				name: name,
 				identifier: pending.bundleID ?? pending.transferID,
-				message: "BatSign tried to finish this download several times after interruptions and removed it. Download it again from the source."
+				message: .localized("BatSign tried to finish this download several times after interruptions and removed it. Download it again from the source.")
 			)
 			BSJobJournal.shared.clear(reason: "too many interruptions")
 			return
@@ -506,7 +509,7 @@ final class BSBackgroundTasks {
 			LiveStatus.begin(
 				appID: live.liveID,
 				appName: live.cardName,
-				detail: "Resuming…",
+				detail: .localized("Resuming…"),
 				bundleID: live.bundleID,
 				mode: CompressionMode.stored.label
 			)

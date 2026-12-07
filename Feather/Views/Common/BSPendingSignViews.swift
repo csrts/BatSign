@@ -92,7 +92,7 @@ struct BSPendingSignStrip: View {
 	}
 
 	private var _headline: String {
-		_pending.count == 1 ? "1 app waiting" : "\(_pending.count) apps waiting"
+		_pending.count == 1 ? .localized("1 app waiting") : String(localized: "\(_pending.count) apps waiting")
 	}
 }
 

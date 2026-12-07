@@ -71,20 +71,6 @@ final class ZsignHandler {
 		try _confirm(signed)
 	}
 
-	func adhocSign() async throws {
-		let signed = Zsign.sign(
-			appPath: _appUrl.relativePath,
-			entitlementsPath: _options.appEntitlementsFile?.path ?? "",
-			adhoc: true,
-			removeProvision: !_options.removeProvisioning,
-			completion: { _, error in
-				self.hadError = error
-			}
-		)
-
-		try _confirm(signed)
-	}
-
 	/// One error out of zsign's two ways of failing.
 	///
 	/// The block's error is the more specific one and is preferred when it is

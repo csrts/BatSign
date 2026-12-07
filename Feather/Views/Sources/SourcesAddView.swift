@@ -140,7 +140,7 @@ struct SourcesAddView: View {
 				WSAppIcon(url: entry.data.currentIconURL, size: 52, cornerRadius: 12)
 
 				VStack(alignment: .leading, spacing: 3) {
-					Text(entry.data.name ?? "Source")
+					Text(entry.data.name ?? .localized("Source"))
 						.font(.system(size: 17, weight: .semibold))
 						.foregroundStyle(.primary)
 						.lineLimit(1)
@@ -180,7 +180,7 @@ struct SourcesAddView: View {
 
 	private func _appsText(_ repo: ASRepository) -> String {
 		let count = repo.apps.count
-		return count == 1 ? "1 app" : "\(count) apps"
+		return count == 1 ? .localized("1 app") : String(localized: "\(count) apps")
 	}
 	
 	private func _fetchImportedRepositories(

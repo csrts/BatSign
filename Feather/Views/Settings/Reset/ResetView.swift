@@ -162,6 +162,33 @@ extension ResetView {
 		}
 	}
 	
+	/// The launch-time version of `clearWorkCache`.
+	///
+	/// A process killed mid-job can leave gigabytes of `FeatherSigning_*` /
+	/// `FeatherInstall_*` behind, and deleting them synchronously on main
+	/// delayed launch (and risked the launch watchdog). The directory is listed
+	/// here, synchronously — before any new job can create a work directory —
+	/// and only that snapshot is deleted, on a utility queue, so nothing created
+	/// after launch can be swept by it.
+	static func clearWorkCacheInBackground() {
+		let fileManager = FileManager.default
+		let tmpDirectory = fileManager.temporaryDirectory
+		let legacyStagingName = DownloadManager.legacyStagingDirectory.lastPathComponent
+
+		guard let files = try? fileManager.contentsOfDirectory(atPath: tmpDirectory.path()) else { return }
+		let victims = files
+			.filter { $0 != legacyStagingName }
+			.map { tmpDirectory.appendingPathComponent($0) }
+		guard !victims.isEmpty else { return }
+
+		DispatchQueue.global(qos: .utility).async {
+			let fileManager = FileManager.default
+			for url in victims {
+				try? fileManager.removeItem(at: url)
+			}
+		}
+	}
+
 	static func clearNetworkCache() {
 		URLCache.shared.removeAllCachedResponses()
 		HTTPCookieStorage.shared.removeCookies(since: Date.distantPast)

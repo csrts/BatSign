@@ -28,38 +28,52 @@ struct InstallPreviewView: View {
 	@StateObject var installer: ServerInstaller
 	
 	@State var isSharing: Bool
+
+	/// What the drawer shows: the same step model the automatic pipeline
+	/// writes to, fed here by this sheet's own installer.
+	@StateObject private var drawerJob: InstallJob
+	@State private var _isObserving = false
+	@State private var drawerDetent: PresentationDetent
+	private let _collapsedDetent: PresentationDetent
+	private let _expandedDetent: PresentationDetent
 	
 	init(app: AppInfoPresentable, isSharing: Bool = false) {
 		self.app = app
 		self.isSharing = isSharing
+		let job = InstallJob(
+			kind: .manual,
+			appUUID: app.uuid,
+			name: app.name ?? "App",
+			bundleID: app.identifier,
+			version: app.version
+		)
+		self._drawerJob = StateObject(wrappedValue: job)
+		let collapsed = PresentationDetent.height(InstallDrawerStyle.detentValue(for: InstallDrawerStyle.collapsedHeight))
+		let expanded = PresentationDetent.height(InstallDrawerStyle.detentValue(for: InstallDrawerStyle.expandedHeight))
+		self._collapsedDetent = collapsed
+		self._expandedDetent = expanded
+		self._drawerDetent = State(initialValue: collapsed)
 		let viewModel = InstallerStatusViewModel(isIdevice: UserDefaults.standard.integer(forKey: "Feather.installationMethod") == 1)
 		self._viewModel = StateObject(wrappedValue: viewModel)
 		// This used to be `try! ServerInstaller(...)` inside a view's
 		// initialiser: the port can still be held by the install that just
 		// finished, and the app was taken down as the sheet opened. The
 		// initialiser no longer throws; a failure is a message on the sheet.
-		self._installer = StateObject(wrappedValue: ServerInstaller(app: app, viewModel: viewModel))
+		//
+		// Only the local-server install method uses the server; sharing and the
+		// pairing tunnel never do, so it is not started for them.
+		let needsServer = !isSharing && UserDefaults.standard.integer(forKey: "Feather.installationMethod") == 0
+		self._installer = StateObject(wrappedValue: ServerInstaller(app: app, viewModel: viewModel, startServer: needsServer))
 	}
 	
 	// MARK: Body
 	var body: some View {
-		let cornerRadius = {
-			if #available(iOS 26.0, *) {
-				28.0
-			} else {
-				10.5
-			}
-		}()
-		
-		ZStack {
-			InstallProgressView(app: app, viewModel: viewModel)
-			_status()
-			_button()
-		}
-		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-		.background(Color(UIColor.secondarySystemBackground))
-		.cornerRadius(cornerRadius)
-		.padding()
+		InstallDrawerContent(job: drawerJob, actions: _actions)
+		.modifier(InstallDrawerSheetStyle(
+			detent: $drawerDetent,
+			collapsed: _collapsedDetent,
+			expanded: _expandedDetent
+		))
 		.sheet(isPresented: $_isWebviewPresenting) {
 			SafariRepresentableView(url: installer.pageEndpoint).ignoresSafeArea()
 		}
@@ -71,6 +85,7 @@ struct InstallPreviewView: View {
 						// force unwrap: it is said, and the sheet stays open.
 						if let link = URL(string: installer.iTunesLink) {
 							UIApplication.shared.open(link)
+							drawerJob.setDetail(.handOff, .localized("Handed to iOS — confirm the install"))
 						} else {
 							_showInstallError(
 								.localized("The install link could not be opened. Please try again.")
@@ -112,7 +127,15 @@ struct InstallPreviewView: View {
 				}
 			}
 		}
-		.onAppear(perform: _install)
+		.onAppear {
+			// Once: the sheet can appear again (a Safari sheet on top closing)
+			// and the job must not be subscribed twice.
+			guard !_isObserving else { return }
+			_isObserving = true
+			drawerJob.adoptDetails(from: app)
+			drawerJob.observe(viewModel)
+			_install()
+		}
 		
 		.onAppear {
 			// A manual install is the same hand-off as an automatic one and needs
@@ -128,42 +151,55 @@ struct InstallPreviewView: View {
 		}
 	}
 	
-	@ViewBuilder
-	private func _status() -> some View {
-		Label(viewModel.statusLabel, systemImage: viewModel.statusImage)
-			.padding()
-			.labelStyle(.titleAndIcon)
-			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-			.animation(.smooth, value: viewModel.statusImage)
+	private var _actions: InstallDrawerActions {
+		InstallDrawerActions(
+			cancel: { _cancel() },
+			done: { dismiss() },
+			open: isSharing ? nil : {
+				UIApplication.openApp(with: app.identifier ?? "")
+			},
+			close: {
+				HeartbeatManager.shared.start(true)
+				dismiss()
+			},
+			retry: isSharing ? nil : { _retry() }
+		)
 	}
-	
-	@ViewBuilder
-	private func _button() -> some View {
-		ZStack {
-			if viewModel.isCompleted {
-				Button {
-					UIApplication.openApp(with: app.identifier ?? "")
-				} label: {
-					NBButton("Open", systemImage: "", style: .text)
-				}
-				.padding()
-				.compatTransition()
-			}
-		}
-		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-		.animation(.easeInOut(duration: 0.3), value: viewModel.isCompleted)
+
+	/// Stop serving the package and close. An install iOS has already
+	/// accepted is iOS's and goes on.
+	private func _cancel() {
+		progressTask?.cancel()
+		progressTask = nil
+		installer.stop()
+		archive?.clean()
+		dismiss()
+	}
+
+	/// Package and offer the install again, in the same drawer.
+	private func _retry() {
+		HeartbeatManager.shared.start(true)
+		progressTask?.cancel()
+		progressTask = nil
+		archive?.clean()
+		viewModel.status = .none
+		viewModel.packageProgress = 0
+		viewModel.uploadProgress = 0
+		viewModel.installProgress = 0
+		drawerJob.reopen(from: .package)
+		drawerJob.observe(viewModel)
+		_install()
 	}
 	
 	private func _install() {
 		let ownBundleID = Bundle.main.bundleIdentifier ?? ""
 
 		guard isSharing || (app.identifier ?? "") != ownBundleID || _installationMethod == 1 else {
-			UIAlertController.showAlertWithOk(
-				title: .localized("Install"),
-				message: .localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name)
-			)
+			drawerJob.fail(.localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name))
 			return
 		}
+
+		drawerJob.start(.package)
 
 		// The local server is the route this method installs through; if it never
 		// came up, saying so is the whole difference between a sheet that sits at
@@ -182,6 +218,7 @@ struct InstallPreviewView: View {
 				try await handler.move()
 				
 				let packageUrl = try await handler.archive()
+				await MainActor.run { drawerJob.finish(.package) }
 				
 				if await !isSharing {
 					if await _installationMethod == 0 {
@@ -236,15 +273,10 @@ struct InstallPreviewView: View {
 				// package, so the working copy it built goes now.
 				await MainActor.run { archive?.clean() }
 
+				// Said on the drawer, which keeps it until the user closes it
+				// or retries.
 				await MainActor.run {
-					UIAlertController.showAlertWithOk(
-						title: .localized("Install"),
-						message: String(describing: error),
-						action: {
-							HeartbeatManager.shared.start(true)
-							dismiss()
-						}
-					)
+					drawerJob.fail(error.localizedDescription)
 				}
 			}
 		}
@@ -252,14 +284,7 @@ struct InstallPreviewView: View {
 
 	/// Say what went wrong on the sheet itself, rather than only in the console.
 	private func _showInstallError(_ message: String) {
-		UIAlertController.showAlertWithOk(
-			title: .localized("Install"),
-			message: message,
-			action: {
-				HeartbeatManager.shared.start(true)
-				dismiss()
-			}
-		)
+		drawerJob.fail(message)
 	}
 	
 	private func startInstallProgressPolling(
@@ -317,5 +342,35 @@ struct InstallPreviewView: View {
 
 	private func _normalizeInstallProgress(_ rawProgress: Double) -> Double {
 		min(1.0, max(0.0, (rawProgress - 0.6) / 0.3))
+	}
+}
+
+// MARK: - Sheet presentation
+
+/// The drawer's sheet: two heights, and the taller one only while it is held
+/// — let go and it springs back, which is what reveals the log on demand.
+struct InstallDrawerSheetStyle: ViewModifier {
+	@Binding var detent: PresentationDetent
+	let collapsed: PresentationDetent
+	let expanded: PresentationDetent
+
+	func body(content: Content) -> some View {
+		let base = content
+			.presentationDetents([collapsed, expanded], selection: $detent)
+			.presentationDragIndicator(.hidden)
+			.onChange(of: detent) { newValue in
+				guard newValue == expanded else { return }
+				withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+					detent = collapsed
+				}
+			}
+		if #available(iOS 16.4, *) {
+			base
+				.presentationCornerRadius(InstallDrawerStyle.cornerRadius)
+				.presentationBackground(InstallDrawerStyle.background)
+				.presentationContentInteraction(.resizes)
+		} else {
+			base
+		}
 	}
 }

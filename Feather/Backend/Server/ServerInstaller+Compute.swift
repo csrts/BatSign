@@ -87,14 +87,14 @@ extension ServerInstaller {
 	}
 
 	var displayImageSmallData: Data {
-		_createIcon(57)
+		cachedIconSmallData
 	}
 
 	var displayImageLargeData: Data {
-		_createIcon(512)
+		cachedIconLargeData
 	}
 	
-	private func _createIcon(_ r: CGFloat) -> Data {
+	func _createIcon(_ r: CGFloat) -> Data {
 		let renderer = UIGraphicsImageRenderer(size: .init(width: r, height: r))
 		let image = renderer.image { ctx in
 			UIColor.tintColor.setFill()
@@ -131,19 +131,15 @@ extension ServerInstaller {
 				],
 			],
 			"metadata": [
-				"bundle-identifier": app.identifier,
-				"bundle-version": app.version,
+				"bundle-identifier": manifestIdentifier,
+				"bundle-version": manifestVersion,
 				"kind": "software",
-				"title": app.name,
+				"title": manifestName,
 			],
 		],],
 	]}
 
 	var installManifestData: Data {
-		(try? PropertyListSerialization.data(
-			fromPropertyList: installManifest,
-			format: .xml,
-			options: .zero
-		)) ?? .init()
+		cachedManifestData
 	}
 }

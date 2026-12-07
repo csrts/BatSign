@@ -102,11 +102,11 @@ struct LibraryView: View {
 
 						_searchBar()
 						if _showSigned && !_filteredSigned.isEmpty {
-							_appSection(title: "Installed", apps: _filteredSigned)
+							_appSection(title: .localized("Installed"), apps: _filteredSigned)
 						}
 
 						if _showImported && !_filteredImported.isEmpty {
-							_appSection(title: "Ready to Install", apps: _filteredImported)
+							_appSection(title: .localized("Ready to Install"), apps: _filteredImported)
 						}
 
 						if _isCompletelyEmpty {
@@ -165,7 +165,7 @@ struct LibraryView: View {
 						// that surface comes out an oval — the two controls are meant to
 						// be the same circle. The two ways in are asked for in the sheet
 						// the + opens, which also names them in full.
-						BSCornerButton(glyph: .plus, label: "Add App") {
+						BSCornerButton(glyph: .plus, label: .localized("Add App")) {
 							_isAddChoicePresenting = true
 						}
 					}
@@ -194,11 +194,11 @@ struct LibraryView: View {
 				LibraryInfoView(app: app.base)
 			}
 			.sheet(item: $_selectedInstallAppPresenting) { app in
+				// The drawer sizes itself (InstallDrawerSheetStyle): 262pt at rest,
+				// taller only while it is held open to read the log.
 				InstallPreviewView(app: app.base, isSharing: app.archive)
-					.presentationDetents([.height(200)])
-					.presentationDragIndicator(.visible)
 			}
-			.sheet(item: $_selectedSigningAppPresenting) { app in
+			.sheet(item: $_selectedSigningAppPresenting, onDismiss: _presentSignedInstallIfRequested) { app in
 				SigningView(app: app.base)
 			}
 			.sheet(isPresented: $_isImportingPresenting) {
@@ -246,11 +246,6 @@ struct LibraryView: View {
 					}
 				}
 			}
-				.onReceive(NotificationCenter.default.publisher(for: Notification.Name("Feather.installApp"))) { _ in
-					if let latest = _signedApps.first {
-						_selectedInstallAppPresenting = AnyApp(base: latest)
-					}
-				}
 				#if DEBUG
 					.onAppear {
 						if CommandLine.arguments.contains("-select") {
@@ -332,8 +327,8 @@ extension LibraryView {
 					_chooseImport(.files)
 				} label: {
 					_addAppRow(
-						title: "Import from Files",
-						subtitle: "Choose a file from the Files app",
+						title: .localized("Import from Files"),
+						subtitle: .localized("Choose a file from the Files app"),
 						icon: "folder"
 					)
 				}
@@ -348,8 +343,8 @@ extension LibraryView {
 					_chooseImport(.url)
 				} label: {
 					_addAppRow(
-						title: "Import from URL",
-						subtitle: "Paste a link to an app",
+						title: .localized("Import from URL"),
+						subtitle: .localized("Paste a link to an app"),
 						icon: "link"
 					)
 				}
@@ -394,6 +389,13 @@ extension LibraryView {
 		.padding(.horizontal, 16)
 		.padding(.vertical, 13)
 		.contentShape(Rectangle())
+	}
+
+	/// "Install After Signing": the signing sheet is gone, so the install sheet
+	/// can go up — for the exact row that was just signed.
+	private func _presentSignedInstallIfRequested() {
+		guard let signed = SigningInstallRequest.take() else { return }
+		_selectedInstallAppPresenting = AnyApp(base: signed)
 	}
 
 	private func _chooseImport(_ kind: _PendingImport) {
@@ -449,7 +451,7 @@ extension LibraryView {
 	}
 
 	private var _bulkTitle: String {
-		_selection.count == 1 ? "Sign 1 App" : "Sign \(_selection.count) Apps"
+		_selection.count == 1 ? .localized("Sign 1 App") : String(localized: "Sign \(_selection.count) Apps")
 	}
 
 	/// One run, from the apps picked. The queue does the work and the cards say
@@ -493,7 +495,7 @@ extension LibraryView {
 extension LibraryView {
 	private var _countText: String {
 		let total = _filteredSigned.count + _filteredImported.count
-		return total == 1 ? "1 APP" : "\(total) APPS"
+		return total == 1 ? .localized("1 APP") : String(localized: "\(total) APPS")
 	}
 
 	@ViewBuilder
@@ -566,7 +568,7 @@ extension LibraryView {
 				}
 
 			VStack(alignment: .leading, spacing: 3) {
-				Text(app.name ?? "Unknown")
+				Text(app.name ?? .localized("Unknown"))
 					.font(.body.weight(.semibold))
 					.foregroundStyle(.primary)
 					.lineLimit(1)
@@ -611,11 +613,11 @@ extension LibraryView {
 	@ViewBuilder
 	private func _actionPill(_ app: any AppInfoPresentable) -> some View {
 		if let update = updateManager.update(for: app) {
-			WSActionButton(title: "Update") {
+			WSActionButton(title: .localized("Update")) {
 				_startUpdateDownload(update)
 			}
 		} else if app.isSigned {
-			WSActionButton(title: "Open") {
+			WSActionButton(title: .localized("Open")) {
 				UIApplication.openApp(with: app.identifier ?? "")
 			}
 		} else if _isInstalling(app) {
@@ -628,7 +630,7 @@ extension LibraryView {
 			}
 			.frame(minWidth: 68, minHeight: 30)
 		} else {
-			WSActionButton(title: "Get", systemImage: "arrow.down.circle") {
+			WSActionButton(title: .localized("Get"), systemImage: "arrow.down.circle") {
 				if autoSignManager.isAutoSignEnabled {
 					UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 					AutoSignManager.shared.enqueue(app: app, reason: .autoSign)

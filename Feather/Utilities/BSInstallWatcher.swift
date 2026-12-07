@@ -507,6 +507,11 @@ final class BSInstallWatcher {
 	/// describes is over.
 	var isFollowing: Bool { current != nil }
 
+	/// Whether the watch in hand is for this bundle — a second job's `arm` can
+	/// replace the first one's watch, and a hand-off decision about one app must
+	/// not be made on the strength of another app's watch.
+	func isWatching(_ identifier: String) -> Bool { current?.identifier == identifier }
+
 	/// Whether the system has said anything at all about this install.
 	///
 	/// The difference between "the confirmation was shown and the install is
@@ -634,7 +639,7 @@ final class BSInstallWatcher {
 				appID: watch.identifier,
 				appName: watch.name.isEmpty ? "App" : watch.name,
 				phase: .installing,
-				detail: "Installing…",
+				detail: .localized("Installing…"),
 				mode: AutoSignManager.installMode
 			)
 		}
@@ -658,8 +663,9 @@ final class BSInstallWatcher {
 		} else if let watch = current {
 			BSInstallLedger.clear(watch.identifier)
 		}
+		let ended = identifier ?? current?.identifier
 		current = nil
-		release()
+		release(ended)
 	}
 
 	/// The app was deleted from the Library. That is the end of its job, no
@@ -674,7 +680,8 @@ final class BSInstallWatcher {
 	/// so the three deletion sites cannot drift apart in what they forget.
 	func retireFromLibrary(_ identifier: String) {
 		Self.log.notice("install: \(identifier, privacy: .public) was deleted from the Library — the job is over")
-		if current?.identifier == identifier {
+		let wasWatched = current?.identifier == identifier
+		if wasWatched {
 			task?.cancel()
 			task = nil
 			settleTask?.cancel()
@@ -688,7 +695,13 @@ final class BSInstallWatcher {
 		BSInstallLedger.forgetReported(identifier)
 		AutoUpdateManager.shared.removeInstallNotifications(for: identifier)
 		LiveStatus.end(appID: identifier)
-		release()
+		InstallJobCenter.shared.fail(bundleID: identifier, reason: .localized("The app was removed from the Library."))
+		// Only the watch this removal actually ended is released. Deleting some
+		// other app used to post a blanket release, and the manager stopped every
+		// install server with it — including the one a still-pending install of a
+		// different app was being served from.
+		guard wasWatched else { return }
+		release(identifier)
 	}
 
 	#if DEBUG
@@ -713,7 +726,7 @@ final class BSInstallWatcher {
 			appID: identifier,
 			appName: name,
 			phase: .installing,
-			detail: "Finishing…",
+			detail: .localized("Finishing…"),
 			mode: AutoSignManager.installMode
 		)
 		_scheduleInstallEnd(identifier)
@@ -744,7 +757,16 @@ final class BSInstallWatcher {
 			Self.log.notice(
 				"install: \(identifier, privacy: .public) reached the end of its install — the card goes after its 2.5 seconds"
 			)
-			LiveStatus.end(appID: identifier)
+			// The install reached 100%: the card ends on its result ("Installed",
+			// held for a few seconds by the system) rather than vanishing.
+			LiveStatus.finish(
+				success: true,
+				appName: watch.name.isEmpty ? "App" : watch.name,
+				detail: "",
+				appID: identifier
+			)
+			// The drawer says the same: the install ran to its end.
+			InstallJobCenter.shared.complete(bundleID: identifier)
 			// The question stays open: a landing the registry names later is
 			// still news, and the settle path is where it will be told.
 			BSInstallLedger.hold(identifier)
@@ -752,7 +774,10 @@ final class BSInstallWatcher {
 			self.task = nil
 			self.settleTask = nil
 			self.current = nil
-			self.release()
+			// The system's own progress said the install completed: the builds it
+			// replaces may go now.
+			AutoSignManager.shared.noteInstallFinished(identifier)
+			self.release(identifier)
 		}
 	}
 
@@ -825,6 +850,11 @@ final class BSInstallWatcher {
 			}
 
 			LiveStatus.end(appID: watch.identifier)
+			// The drawer cannot claim an outcome either; it says where to look.
+			InstallJobCenter.shared.fail(
+				bundleID: watch.identifier,
+				reason: .localized("BatSign stopped waiting for the install. Check your Home Screen.")
+			)
 			// The clock ran out and the question was never answered. The card goes,
 			// but the record stays on the books as an open question: an install this
 			// slow can still land after the last poll, and the difference between
@@ -833,7 +863,7 @@ final class BSInstallWatcher {
 			BSInstallLedger.hold(watch.identifier)
 			self.current = nil
 			self.task = nil
-			self.release()
+			self.release(watch.identifier)
 		}
 	}
 
@@ -852,10 +882,21 @@ final class BSInstallWatcher {
 	/// the ones that can still be explained have been.
 	func resume(completion: ((Set<String>) -> Void)? = nil) {
 		let now = Date()
-		let held = current?.identifier
 		// A watch alive in this process is strictly better informed than a
 		// record: it has been polling, and it is the one that will land the job.
-		let records = BSInstallLedger.records.filter { $0.identifier != held }
+		// While one is armed or being followed, the books are left alone
+		// entirely: settling another record could take `current` over (stopping
+		// the live job's polling and re-asks) or release a server that a
+		// still-pending install is being served from.
+		let records: [BSInstallLedger.Record]
+		if let held = current?.identifier {
+			Self.log.notice(
+				"install: reconcile skips the books — \(held, privacy: .public) is live"
+			)
+			records = []
+		} else {
+			records = BSInstallLedger.records
+		}
 
 		// One pass at a time. Launch and a return to the foreground both reconcile,
 		// and a second pass that reads the books while the first is still deciding
@@ -991,12 +1032,18 @@ final class BSInstallWatcher {
 					)
 					BSInstallLedger.clear(record.identifier)
 					LiveStatus.end(appID: record.identifier)
-					release()
+					release(record.identifier)
 					return nil
 				}
 				Self.log.notice(
 					"install: picked \(record.identifier, privacy: .public) back up from the books — the system is installing it (\(String(format: "%.2f", fraction ?? 0), privacy: .public))"
 				)
+				guard current == nil else {
+					Self.log.notice(
+						"install: \(record.identifier, privacy: .public) left on the books — a live job is being followed"
+					)
+					return nil
+				}
 				var revived = record
 				revived.stage = .handedOff
 				BSInstallLedger.put(revived)
@@ -1006,7 +1053,8 @@ final class BSInstallWatcher {
 					phase: .installing,
 					appName: name,
 					progress: fraction ?? 0,
-					detail: fraction == nil ? "Finishing…" : "Installing…",
+					detail: fraction == nil ? String.localized("Finishing…") : String.localized("Installing…"),
+					progressKnown: fraction != nil,
 					appID: record.identifier,
 					mode: AutoSignManager.installMode
 				)
@@ -1047,10 +1095,18 @@ final class BSInstallWatcher {
 				Self.log.notice("install: \(record.identifier, privacy: .public) is past its deadline — the card goes")
 				BSInstallLedger.clear(record.identifier)
 				LiveStatus.end(appID: record.identifier)
-				release()
+				release(record.identifier)
 				return nil
 			}
 
+			// Never take `current` from a live job: its polling, its re-asks and
+			// its server all hang off that watch.
+			guard current == nil else {
+				Self.log.notice(
+					"install: \(record.identifier, privacy: .public) left on the books — a live job is being followed"
+				)
+				return nil
+			}
 			// The system is working on it right now, so this process takes the
 			// job over and follows it to the end.
 			Self.log.notice(
@@ -1062,7 +1118,8 @@ final class BSInstallWatcher {
 				phase: .installing,
 				appName: name,
 				progress: fraction ?? 0,
-				detail: fraction == nil ? "Finishing…" : "Installing…",
+				detail: fraction == nil ? String.localized("Finishing…") : String.localized("Installing…"),
+				progressKnown: fraction != nil,
 				appID: record.identifier,
 				mode: AutoSignManager.installMode
 			)
@@ -1093,13 +1150,19 @@ final class BSInstallWatcher {
 				// answer that decides, not this process's patience.
 				BSInstallLedger.hold(record.identifier, at: now)
 				LiveStatus.end(appID: record.identifier)
-				release()
+				release(record.identifier)
 				return nil
 			}
 
 			// Still inside the fetch window. Keep following, so an install that
 			// does begin is followed to its end by this process rather than
-			// abandoned twice.
+			// abandoned twice — unless a live job already owns the watch.
+			guard current == nil else {
+				Self.log.notice(
+					"install: \(record.identifier, privacy: .public) left on the books — a live job is being followed"
+				)
+				return nil
+			}
 			Self.log.notice(
 				"install: still waiting on \(record.identifier, privacy: .public) — \(Int(quiet), privacy: .public)s since the hand-off"
 			)
@@ -1109,7 +1172,7 @@ final class BSInstallWatcher {
 				appID: record.identifier,
 				appName: name,
 				phase: .installing,
-				detail: "Installing…",
+				detail: .localized("Installing…"),
 				mode: AutoSignManager.installMode
 			)
 			start()
@@ -1164,13 +1227,13 @@ final class BSInstallWatcher {
 		// A landing ends every offer to finish this app's install: cards asking the
 		// user to confirm an install that has already happened are worse than none.
 		AutoUpdateManager.shared.removeInstallNotifications(for: identifier)
-		ActivityLog.shared.log(.installed, app: name, detail: "Installed on this iPhone")
+		ActivityLog.shared.log(.installed, app: name, detail: .localized("Installed on this iPhone"))
 		// The card is finished by identifier, so a card that belongs to another job
 		// — or to a later install of the same app — is left alone.
 		LiveStatus.finish(
 			success: true,
 			appName: name,
-			detail: "Installed on this iPhone",
+			detail: .localized("Installed on this iPhone"),
 			appID: identifier
 		)
 		// And whatever card the finale above could not reach — a card whose
@@ -1332,6 +1395,7 @@ final class BSInstallWatcher {
 		let name = watch.name.isEmpty ? "App" : watch.name
 
 		if case let .installing(fraction) = verdict {
+			InstallJobCenter.shared.noteInstallProgress(bundleID: identifier, fraction: fraction)
 			// Still genuinely installing: paint the system's own number. This poll
 			// is the one place the true fraction exists — without it the card kept
 			// the 0% it started with for the whole install, and a user who switched
@@ -1340,7 +1404,8 @@ final class BSInstallWatcher {
 				phase: .installing,
 				appName: name,
 				progress: fraction ?? 1,
-				detail: fraction == nil ? "Finishing…" : "Installing…",
+				detail: fraction == nil ? String.localized("Finishing…") : String.localized("Installing…"),
+				progressKnown: fraction != nil,
 				appID: identifier,
 				mode: AutoSignManager.installMode
 			)
@@ -1353,6 +1418,7 @@ final class BSInstallWatcher {
 			}
 			return (nil, true)
 		} else if current?.sawInFlight == true {
+			InstallJobCenter.shared.noteInstallProgress(bundleID: identifier, fraction: 1)
 			// An install that was under way and is no longer reporting itself, for
 			// a bundle the registry has not named yet. On the device this is how
 			// an install *ends*: the system removes the progress object the
@@ -1366,7 +1432,7 @@ final class BSInstallWatcher {
 				phase: .installing,
 				appName: name,
 				progress: 1,
-				detail: "Finishing…",
+				detail: .localized("Finishing…"),
 				appID: identifier,
 				mode: AutoSignManager.installMode
 			)
@@ -1386,17 +1452,22 @@ final class BSInstallWatcher {
 	/// through these calls, the next one must not read a finished install off the
 	/// books and announce it a second time.
 	private func land(_ watch: Watch, reason: String) {
-		task?.cancel()
-		task = nil
-		// The landing won the race with the settle timer; the timer's work —
-		// ending the card and holding the record — is exactly what a landing
-		// must not run after.
-		settleTask?.cancel()
-		settleTask = nil
+		// Only the watch that landed is torn down. A `recheck` started for one
+		// app can answer after a second job armed its own watch, and that one
+		// must keep its polling.
+		if current == nil || current?.identifier == watch.identifier {
+			task?.cancel()
+			task = nil
+			// The landing won the race with the settle timer; the timer's work —
+			// ending the card and holding the record — is exactly what a landing
+			// must not run after.
+			settleTask?.cancel()
+			settleTask = nil
+			current = nil
+		}
 		Self.log.notice(
 			"install: landed for \(watch.identifier, privacy: .public) — \(reason, privacy: .public)"
 		)
-		current = nil
 
 		let name = watch.name.isEmpty ? "App" : watch.name
 
@@ -1411,7 +1482,7 @@ final class BSInstallWatcher {
 			announce: true,
 			build: watch.expected.build
 		)
-		release()
+		release(watch.identifier)
 	}
 
 	/// The hold that kept the local server answering is over.
@@ -1419,11 +1490,20 @@ final class BSInstallWatcher {
 	/// Both halves matter: the assertion stops iOS suspending this process while
 	/// the system is still fetching the package, and the notification is what lets
 	/// the manager stop staging a hand-off nobody is waiting for any more.
-	private func release() {
-		BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.landing)
+	///
+	/// The notification names the bundle whose hand-off ended, so the manager
+	/// stops that install's server and no other.
+	private func release(_ identifier: String?) {
+		// The process-level hold stays while another watch is still live.
+		if current == nil {
+			BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.landing)
+		}
+		var info: [String: Any] = [:]
+		if let identifier { info["identifier"] = identifier }
 		NotificationCenter.default.post(
 			name: Notification.Name("BatSign.installHandOffEnded"),
-			object: nil
+			object: nil,
+			userInfo: info
 		)
 	}
 

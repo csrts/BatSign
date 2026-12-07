@@ -114,14 +114,14 @@ struct BSBulkSignStrip: View {
 
 	private func _headline(_ run: BSBulkSign.Run) -> String {
 		guard run.isOver else { return run.title }
-		if run.isCancelled { return "Run stopped" }
-		if run.failed == 0 { return "All \(run.total) signed" }
-		return "\(run.signed) of \(run.total) signed"
+		if run.isCancelled { return .localized("Run stopped") }
+		if run.failed == 0 { return String(localized: "All \(run.total) signed") }
+		return String(localized: "\(run.signed) of \(run.total) signed")
 	}
 
 	private func _subtitle(_ run: BSBulkSign.Run) -> String {
 		guard let current = run.current else {
-			return run.failed == 0 ? "Nothing left to do" : "See what went wrong below"
+			return run.failed == 0 ? String.localized("Nothing left to do") : String.localized("See what went wrong below")
 		}
 		return "\(current.name) — \(current.note) · \(run.position)"
 	}

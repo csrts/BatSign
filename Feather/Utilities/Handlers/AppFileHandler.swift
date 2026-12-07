@@ -43,6 +43,12 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	func copy() async throws {
+		// Nothing is moved into the Library while it cannot keep a row for it
+		// (store not loaded yet, or the in-memory fallback): the files would
+		// outlive the session's record and become orphans in `Unsigned/`.
+		guard Storage.shared.canPersistImports else {
+			throw ImportedFileHandlerError.libraryUnavailable
+		}
 		try _fileManager.createDirectoryIfNeeded(at: _uniqueWorkDir)
 		
 		let destinationURL = _uniqueWorkDir.appendingPathComponent(_ipa.lastPathComponent)
@@ -54,14 +60,13 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	func extract() async throws {
-		if _ipa.pathExtension == "ipa" {
-			Zip.addCustomFileExtension("ipa")
-		}
-		if _ipa.pathExtension == "tipa" {
-			Zip.addCustomFileExtension("tipa")
-		}
-		
+		// `ipa`/`tipa` are registered with Zip once, at launch (AppDelegate).
 		let download = self._download
+		// The install drawer's "Unpack" step starts here.
+		let importUUID = self._uuid
+		await MainActor.run {
+			InstallJobCenter.shared.noteUnpackStarted(appUUID: importUUID)
+		}
 		
 		try await withCheckedThrowingContinuation { continuation in
 			DispatchQueue.global(qos: .userInitiated).async {
@@ -77,10 +82,25 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 						overwrite: true,
 						password: nil,
 						progress: { progress in
-							if let download = download {
+							// One hop per 1% / 250 ms instead of one per entry: an
+							// IPA with 10k files was 10k main-thread redraws.
+							if let download = download, download.unpackThrottle.shouldEmit(progress) {
 								DispatchQueue.main.async {
+									let previous = download.unpackageProgress
 									download.unpackageProgress = progress
 									DownloadManager.shared.progressDidMove()
+									// The card's "Preparing" phase gets the real
+									// unzip fraction, once per whole percent so
+									// a many-file archive is not a call per entry.
+									if Int(progress * 100) != Int(previous * 100) || previous == 0 {
+										LiveStatus.update(
+											phase: .unpacking,
+											appName: download.cardName,
+											progress: progress,
+											progressKnown: true,
+											appID: download.liveID
+										)
+									}
 								}
 							}
 						}
@@ -204,6 +224,14 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		let cardName = _download?.cardName ?? bundle?.name ?? "App"
 		let cardID = _download?.liveID ?? autoIdentifier ?? _uuid
 		await MainActor.run {
+				// What happened before the signing job exists — the download and
+				// the unpacking — for the install drawer's log.
+				let delivered = _download.map { $0.bytesDownloaded > 0 ? $0.bytesDownloaded : $0.expectedBytes }
+				InstallJobCenter.shared.noteImported(
+					appUUID: _uuid,
+					downloadStarted: _download?.createdAt,
+					bytes: delivered
+				)
 				if isManualUpdateDownload {
 					_collectOrEnqueue(
 						uuid: _uuid, reason: .autoUpdate, name: cardName, id: cardID, identifier: autoIdentifier
@@ -213,7 +241,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 						let identifier = autoIdentifier,
 						AutoUpdateManager.shared.isAutoUpdateEnabled(for: identifier)
 					else {
-						_autoSignRefused(name: cardName, id: cardID, reason: "Automatic signing is off for this app.")
+						_autoSignRefused(name: cardName, id: cardID, reason: .localized("Automatic signing is off for this app."))
 						return
 					}
 					// Named as an update, not an import: this is the half of the
@@ -258,12 +286,17 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		id: String,
 		identifier: String?
 	) {
-		guard !BSBulkSign.shared.isWaiting(for: id) else {
+		// A download started by an outside link (batsign://install/…) is never
+		// signed or installed on its own: it is held in the tray, whatever the
+		// mode, until the person confirms it.
+		let mustConfirm = BSPendingSign.shared.takeConfirmationHold(forTransfer: _transferID ?? _download?.id)
+
+		guard mustConfirm || !BSBulkSign.shared.isWaiting(for: id) else {
 			_enqueueOrFail(uuid: uuid, reason: reason, name: name, id: id)
 			return
 		}
 
-		if BSPendingSign.shared.collect(uuid: uuid, name: name, identifier: identifier) {
+		if BSPendingSign.shared.collect(uuid: uuid, name: name, identifier: identifier, force: mustConfirm) {
 			// The transfer's journal entry goes with this decision, and it has
 			// to: the journal exists to finish jobs at the next launch, and a
 			// package held for a confirmation is a job the person has *paused*,
@@ -276,7 +309,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 			LiveStatus.finish(
 				success: true,
 				appName: name,
-				detail: "Waiting for you to sign",
+				detail: .localized("Waiting for you to sign"),
 				appID: id
 			)
 			return
@@ -302,7 +335,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 				force: true
 			)
 			if !queued {
-				BSBulkSign.shared.markFailed(claim.itemID, reason: "It could not be queued for signing")
+				BSBulkSign.shared.markFailed(claim.itemID, reason: .localized("It could not be queued for signing"))
 			}
 			return
 		}
@@ -313,9 +346,9 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		if AutoSignManager.shared.isAutoSignEnabled {
 			// The toggle is on and the queue still refused, which means the
 			// Library row this hand-off just wrote could not be read back.
-			detail = "The app was imported but could not be queued for signing. Open BatSign and sign it from your Library."
+			detail = .localized("The app was imported but could not be queued for signing. Open BatSign and sign it from your Library.")
 		} else {
-			detail = "Automatic signing is turned off. Sign \(name) from your Library to install it."
+			detail = String(localized: "Automatic signing is turned off. Sign \(name) from your Library to install it.")
 		}
 		_autoSignRefused(name: name, id: id, reason: detail)
 	}
@@ -575,6 +608,7 @@ private enum ImportedFileHandlerError: Error, LocalizedError {
 	case appNotFound
 	case unsafeArchiveEntry(String)
 	case unreadablePackage(String)
+	case libraryUnavailable
 
 	/// What the user is told when a package they asked for cannot be opened.
 	/// These sentences are the whole of it: the download failed, this is why, and
@@ -582,13 +616,15 @@ private enum ImportedFileHandlerError: Error, LocalizedError {
 	var errorDescription: String? {
 		switch self {
 		case .payloadNotFound:
-			"The package has no Payload folder — it is not an app."
+			String(localized: "The package has no Payload folder — it is not an app.")
 		case .appNotFound:
-			"The package has no app inside its Payload folder."
+			String(localized: "The package has no app inside its Payload folder.")
 		case .unsafeArchiveEntry(let entry):
-			"The package tries to write outside its own folder (\(entry)), so it was refused."
+			String(localized: "The package tries to write outside its own folder (\(entry)), so it was refused.")
 		case .unreadablePackage(let name):
-			"‘\(name)’ could not be opened — the file is not a valid app package."
+			String(localized: "‘\(name)’ could not be opened — the file is not a valid app package.")
+		case .libraryUnavailable:
+			String(localized: "The Library is not available right now. Unlock your device, open BatSign and try again.")
 		}
 	}
 }

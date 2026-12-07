@@ -11,7 +11,10 @@ class AR: NSObject {
 	private var _data: Data
 	
 	init(with url: URL) throws {
-		self._data = try Data(contentsOf: url)
+		// Mapped rather than read: a .deb is parsed while signing already holds
+		// a lot of memory, and reading it whole (then copying it, then copying
+		// each member) peaked at 2–3× the file size.
+		self._data = try Data(contentsOf: url, options: .alwaysMapped)
 		super.init()
 	}
 	
@@ -25,9 +28,12 @@ class AR: NSObject {
 			throw ARError.badArchive("Invalid magic")
 		}
 		
-		let data = _data.subdata(in: 8..<_data.endIndex)
+		// Members are parsed in place from offset 8 (no copy of the whole
+		// body). Offsets are absolute; the even-alignment padding keeps the same
+		// parity as before because the magic is 8 bytes.
+		let data = _data
 		
-		var offset = 0
+		var offset = 8
 		var files: [ARFileModel] = []
 		while offset < data.count {
 			let fileInfo = try _getFileInfo(data, offset)
@@ -128,6 +134,6 @@ enum ARError: Error, LocalizedError {
 	/// matters to them is that the file is not usable, not which field of its
 	/// header was wrong.
 	var errorDescription: String? {
-		"The .deb is not a readable archive — the file may be damaged or truncated."
+		String(localized: "The .deb is not a readable archive — the file may be damaged or truncated.")
 	}
 }

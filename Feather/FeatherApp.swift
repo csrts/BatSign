@@ -7,6 +7,7 @@
 
 import SwiftUI
 import Nuke
+import Zip
 import IDeviceSwift
 import OSLog
 #if DEBUG
@@ -94,6 +95,12 @@ struct FeatherApp: App {
 			.fullScreenCover(isPresented: $_isLocked) {
 				WSLockView(onUnlock: { _isLocked = false })
 			}
+			// The automatic install drawer is presented from UIKit over whatever
+			// is on top; it must never cover the lock, and it comes back once
+			// the app is unlocked.
+			.onChange(of: _isLocked) { locked in
+				InstallDrawerPresenter.shared.isSuppressed = locked
+			}
 			// The user's appearance choice, carried by SwiftUI itself rather than
 			// set once on a window. A window override is a snapshot of a decision;
 			// this is the decision, so every screen follows the setting — and
@@ -149,8 +156,14 @@ struct FeatherApp: App {
 				#endif
 				autoUpdateManager.start()
 
+				// The local install server needs a TLS identity iOS trusts; fetch
+				// one now if there is none or it has expired, rather than letting
+				// the first install fail with "Cannot connect to 127.0.0.1".
+				FR.ensureUsableSSLCertificate()
+
 				if _biometricLock {
 					_isLocked = true
+					InstallDrawerPresenter.shared.isSuppressed = true
 				}
 			}
 			.onChange(of: scenePhase) { phase in
@@ -246,17 +259,37 @@ struct FeatherApp: App {
 	///     -islandfit                           measure every string the compact
 	///                                          island can be asked to draw, at the
 	///                                          font the island draws it with
+	///     -drawerdemo                          drive the automatic install drawer
+	///                                          through every step with fake timing
+	///                                          (no certificate, no install)
+	///     -drawerdemofail                      the same, ending in a signing failure
+	///     -drawerdemoexpand                    keep the drawer open at full height,
+	///                                          so the log can be looked at
 	///
 	/// The `-download` hook waits, because the certificate import and the source
 	/// fetch above it are asynchronous and a transfer started before them would
 	/// fail to sign for a reason that has nothing to do with the test.
 	@MainActor
 	private func _applyTestHooks() {
+		// The Simulator tooling can pass environment variables but not launch
+		// arguments, so the same hooks are also read from BS_TEST_ARGS.
 		let arguments = CommandLine.arguments
+			+ (ProcessInfo.processInfo.environment["BS_TEST_ARGS"]?
+				.split(separator: " ").map(String.init) ?? [])
 
 		func value(after flag: String) -> String? {
 			guard let index = arguments.firstIndex(of: flag), arguments.count > index + 1 else { return nil }
 			return arguments[index + 1]
+		}
+
+		// The automatic install drawer, without a certificate or a device: a
+		// fake job walks every step so the drawer and its log can be looked at
+		// in the simulator.
+		if arguments.contains("-drawerdemo") || arguments.contains("-drawerdemofail") {
+			InstallJobCenter.shared.runDemo(
+				fail: arguments.contains("-drawerdemofail"),
+				holdOpen: arguments.contains("-drawerdemoexpand")
+			)
 		}
 
 		// The appearance, switched on the clock.
@@ -287,6 +320,41 @@ struct FeatherApp: App {
 		// Which of the two signing systems is running. A launch that does not
 		// name one is testing the product's own default, which is what a new
 		// install gets.
+		// The certificate sheet's Save, without the file picker: the same
+		// password check and import the button runs, fed from base64 in the
+		// environment (BS_CERT_P12, BS_CERT_PROV, BS_CERT_PASS, BS_CERT_NAME).
+		if arguments.contains("-certimport") {
+			let env = ProcessInfo.processInfo.environment
+			let log = Logger(subsystem: "app.batsign.ios", category: "testhooks")
+			if
+				let p12 = env["BS_CERT_P12"].flatMap({ Data(base64Encoded: $0) }),
+				let prov = env["BS_CERT_PROV"].flatMap({ Data(base64Encoded: $0) })
+			{
+				let dir = FileManager.default.temporaryDirectory.appendingPathComponent("certimport-\(UUID().uuidString)")
+				try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+				let p12URL = dir.appendingPathComponent("test.p12")
+				let provURL = dir.appendingPathComponent("test.mobileprovision")
+				try? p12.write(to: p12URL)
+				try? prov.write(to: provURL)
+				let password = env["BS_CERT_PASS"] ?? ""
+				Task { @MainActor in
+					try? await Task.sleep(nanoseconds: 3_000_000_000)
+					log.notice("certimport: checking password")
+					let ok = FR.checkPasswordForCertificate(for: p12URL, with: password, using: provURL)
+					log.notice("certimport: password ok=\(ok, privacy: .public)")
+					guard ok else { return }
+					FR.handleCertificateFiles(
+						p12URL: p12URL,
+						provisionURL: provURL,
+						p12Password: password,
+						certificateName: env["BS_CERT_NAME"] ?? ""
+					) { error in
+						log.notice("certimport: done error=\(String(describing: error), privacy: .public)")
+					}
+				}
+			}
+		}
+
 		if let raw = value(after: "-signmode"), let mode = BSSigningMode(rawValue: raw) {
 			BSPendingSign.shared.setMode(mode)
 		}
@@ -719,25 +787,32 @@ struct FeatherApp: App {
 			case "download":
 				LiveStatus.update(
 					phase: .downloading, appName: "Clarity", progress: 0.42,
-					detail: "17 MB of 40 MB", queued: 1, appID: appID, mode: mode
+					queued: 1, appID: appID, mode: mode,
+					bytesDone: 17_000_000, bytesTotal: 40_000_000, bytesPerSecond: 3_100_000
 				)
 			case "unpack":
 				LiveStatus.update(
-					phase: .unpacking, appName: "Clarity", progress: 0,
-					detail: "Unpacking the app", queued: 1, progressKnown: false,
+					phase: .unpacking, appName: "Clarity", progress: 0.35,
+					queued: 1, progressKnown: true,
 					force: true, appID: appID, mode: mode
 				)
 			case "sign":
 				LiveStatus.update(
 					phase: .signing, appName: "Clarity", progress: 0,
-					detail: "Signing and installing", queued: 1, progressKnown: false,
-					force: true, appID: bundleID, mode: mode
+					queued: 1, progressKnown: false,
+					force: true, appID: bundleID, mode: mode,
+					stage: SigningHandler.Stage.sealing.rawValue,
+					stageIndex: SigningHandler.Stage.sealing.index,
+					stageCount: SigningHandler.Stage.sealing.count
 				)
 			case "update":
 				LiveStatus.update(
 					phase: .updating, appName: "Clarity", progress: 0,
-					detail: "Updating to 2.1.0", queued: 1, progressKnown: false,
-					force: true, appID: bundleID, mode: mode
+					queued: 1, progressKnown: false,
+					force: true, appID: bundleID, mode: mode,
+					stage: SigningHandler.Stage.modifying.rawValue,
+					stageIndex: SigningHandler.Stage.modifying.index,
+					stageCount: SigningHandler.Stage.modifying.count
 				)
 			case "install":
 				LiveStatus.update(
@@ -910,10 +985,12 @@ struct FeatherApp: App {
 					phase: .downloading,
 					appName: "Clarity",
 					progress: Double(step) / 20.0,
-					detail: "\(step * 2) MB of 40 MB",
 					queued: 2,
 					appID: "com.example.clarity.https://example.com/Clarity.ipa",
-					mode: CompressionMode.stored.label
+					mode: CompressionMode.stored.label,
+					bytesDone: Int64(step) * 2_000_000,
+					bytesTotal: 40_000_000,
+					bytesPerSecond: 6_600_000
 				)
 			}
 
@@ -929,6 +1006,7 @@ struct FeatherApp: App {
 				appName: "Clarity",
 				progress: 0,
 				detail: "Signing and installing",
+				progressKnown: false,
 				force: true,
 				appID: "com.example.clarity",
 				mode: CompressionMode.stored.label
@@ -938,16 +1016,12 @@ struct FeatherApp: App {
 			// Signing is the silent phase: no bytes, no callbacks, nothing for a
 			// progress update to be about. The card must therefore *settle* here.
 			//
-			// The wave used to be carried by updates, so this phase used to push a
-			// fresh phase value every 0.7 seconds to keep the light moving — which
-			// is the blink. The light is drawn inside the card now, and what the
-			// app must do during a silent phase is nothing at all: two and a half
-			// seconds is five of the old beats, so an unchanged number here is a
-			// real answer rather than a race.
-			let first = _wave()
+			// The motion of a silent phase is the widget's own elapsed timer, so
+			// the app pushes nothing here: the phase clock must stay where it was.
+			let first = _phaseClock()
 			try? await Task.sleep(nanoseconds: 2_400_000_000)
-			let second = _wave()
-			_report("while signing — wave \(first) then \(second), steady=\(first == second)")
+			let second = _phaseClock()
+			_report("while signing — phase clock \(first) then \(second), steady=\(first == second)")
 
 			LiveStatus.update(
 				phase: .installing,
@@ -988,14 +1062,15 @@ struct FeatherApp: App {
 		}
 	}
 
-	/// Where the wave is on the card that is up, for the demo's own checks.
+	/// When the phase on the card that is up began, for the demo's own checks:
+	/// a silent phase must not be re-pushed with a new clock.
 	@MainActor
-	private func _wave() -> String {
+	private func _phaseClock() -> String {
 		guard #available(iOS 16.2, *) else { return "-" }
-		guard let wave = Activity<DownloadActivityAttributes>.activities.first?.content.state.wave else {
+		guard let started = Activity<DownloadActivityAttributes>.activities.first?.content.state.phaseStartedAt else {
 			return "none"
 		}
-		return String(format: "%.3f", wave)
+		return String(format: "%.3f", started.timeIntervalSinceReferenceDate)
 	}
 
 	/// One line per step: how many cards are up and what the newest one says.
@@ -1006,7 +1081,7 @@ struct FeatherApp: App {
 		let newest = cards.first
 		let description = newest.map {
 			let state = $0.content.state
-			return "\(state.phase.rawValue) \(Int((state.progress * 100).rounded()))% mode=\(state.mode ?? "-")"
+			return "\(state.phase.rawValue) \(safePercent(state.progress, rounded: true))% mode=\(state.mode ?? "-")"
 		} ?? "-"
 		Logger(subsystem: "app.batsign.ios", category: "livedemo")
 			.notice("livedemo: \(step, privacy: .public) — cards=\(cards.count, privacy: .public) \(description, privacy: .public)")
@@ -1038,29 +1113,38 @@ struct FeatherApp: App {
 					return
 				}
 				
-				let generator = UINotificationFeedbackGenerator()
-				generator.prepare()
-				
-				guard
-					let p12URL = FileManager.default.decodeAndWrite(base64: p12Base64, pathComponent: ".p12"),
-					let provisionURL = FileManager.default.decodeAndWrite(base64: provisionBase64, pathComponent: ".mobileprovision"),
-					FR.checkPasswordForCertificate(for: p12URL, with: password, using: provisionURL)
-				else {
-					generator.notificationOccurred(.error)
-					return
-				}
-				
-				FR.handleCertificateFiles(
-					p12URL: p12URL,
-					provisionURL: provisionURL,
-					p12Password: password
-				) { error in
-					if let error = error {
-						UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
-					} else {
-						generator.notificationOccurred(.success)
+				// Any web page or app can open this URL, so nothing is imported
+				// until the person says so.
+				let importAction = UIAlertAction(title: .localized("Import"), style: .default) { _ in
+					let generator = UINotificationFeedbackGenerator()
+					generator.prepare()
+					
+					guard
+						let p12URL = FileManager.default.decodeAndWrite(base64: p12Base64, pathComponent: ".p12"),
+						let provisionURL = FileManager.default.decodeAndWrite(base64: provisionBase64, pathComponent: ".mobileprovision"),
+						FR.checkPasswordForCertificate(for: p12URL, with: password, using: provisionURL)
+					else {
+						generator.notificationOccurred(.error)
+						return
+					}
+					
+					FR.handleCertificateFiles(
+						p12URL: p12URL,
+						provisionURL: provisionURL,
+						p12Password: password
+					) { error in
+						if let error = error {
+							UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
+						} else {
+							generator.notificationOccurred(.success)
+						}
 					}
 				}
+				UIAlertController.showAlertWithCancel(
+					title: .localized("Import Certificate?"),
+					message: .localized("A link opened BatSign and wants to import a signing certificate. Only import it if you trust where the link came from."),
+					actions: [importAction]
+				)
 				
 				return
 			}
@@ -1090,7 +1174,24 @@ struct FeatherApp: App {
 				let fullPath = url.validatedScheme(after: "/install/"),
 				let downloadURL = URL(string: fullPath)
 			{
-				_ = DownloadManager.shared.startDownload(from: downloadURL)
+				// Opened from outside (any web page can do this): the download is
+				// confirmed first, and the app it brings is then held in the
+				// pending tray — never signed or installed without a second,
+				// explicit confirmation.
+				let downloadAction = UIAlertAction(title: .localized("Download"), style: .default) { _ in
+					let transferID = UUID().uuidString
+					BSPendingSign.shared.requireConfirmation(forTransfer: transferID)
+					let download = DownloadManager.shared.startDownload(from: downloadURL, id: transferID)
+					if download.id != transferID {
+						// An existing transfer for the same URL was resumed instead.
+						BSPendingSign.shared.requireConfirmation(forTransfer: download.id)
+					}
+				}
+				UIAlertController.showAlertWithCancel(
+					title: .localized("Download App?"),
+					message: .localized("A link opened BatSign and wants to download an app from:\n%@\n\nIt will be added to your Library and will not be signed or installed until you confirm.", arguments: downloadURL.absoluteString),
+					actions: [downloadAction]
+				)
 			}
 		} else {
 			if url.pathExtension == "ipa" || url.pathExtension == "tipa" {
@@ -1109,9 +1210,11 @@ struct FeatherApp: App {
 						return
 					}
 
-					defer { url.stopAccessingSecurityScopedResource() }
-
+					// Released only once the import has finished: the copy runs in a
+					// detached task, and a `defer` here gave the access back before
+					// that task had read a byte, so Files/iCloud imports failed.
 					FR.handlePackageFile(url) { error in
+						url.stopAccessingSecurityScopedResource()
 						if let error {
 							_showImportFailure(url, reason: error.localizedDescription)
 						}
@@ -1144,9 +1247,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 		_ application: UIApplication,
 		didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
 	) -> Bool {
+		// Zip keeps its accepted extensions in a global set that is not
+		// synchronised; registering them per import raced concurrent unzips.
+		Zip.addCustomFileExtension("ipa")
+		Zip.addCustomFileExtension("tipa")
 		_createPipeline()
 		_createDocumentsDirectories()
-		ResetView.clearWorkCache()
+		ResetView.clearWorkCacheInBackground()
 		_addDefaultCertificates()
 		_removeBundledSource()
 
@@ -1247,7 +1354,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 			// full-width renders, and evicting the first shot to make room for the
 			// eighth is what makes a row of cards reload itself while the user is
 			// looking at it.
-			imageCache.costLimit = 260 * 1024 * 1024
+			//
+			// Capped by device memory, though: 260 MB of decoded images on a
+			// 2–3 GB device, on top of a signing pass, is what got the app
+			// jetsammed. 1/16 of RAM (min 64 MB) up to the old 260 MB; Nuke's
+			// ImageCache already empties itself on a memory warning.
+			let byRAM = Int(min(ProcessInfo.processInfo.physicalMemory / 16, UInt64(Int.max)))
+			imageCache.costLimit = min(260 * 1024 * 1024, max(64 * 1024 * 1024, byRAM))
 			$0.dataCache = dataCache
 			$0.imageCache = imageCache
 			$0.dataLoader = dataLoader
