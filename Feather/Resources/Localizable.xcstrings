@@ -1,6 +1,126 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Took %ld s · %ld/%ld steps": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用时 %1$ld 秒 · %2$ld/%3$ld 步"
+          }
+        }
+      }
+    },
+    "View log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看日志"
+          }
+        }
+      }
+    },
+    "Hide log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起日志"
+          }
+        }
+      }
+    },
+    "Full log copied": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制完整日志"
+          }
+        }
+      }
+    },
+    "Signing in progress": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在签名"
+          }
+        }
+      }
+    },
+    "Installed to Home Screen": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装到主屏幕"
+          }
+        }
+      }
+    },
+    "Step %ld/%ld": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$ld/%2$ld 步"
+          }
+        }
+      }
+    },
+    "Copy log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制日志"
+          }
+        }
+      }
+    },
+    "Cancel install": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消安装"
+          }
+        }
+      }
+    },
+    "Show detailed log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示详细日志"
+          }
+        }
+      }
+    },
+    "Hide detailed log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏详细日志"
+          }
+        }
+      }
+    },
+    "Install progress": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装进度"
+          }
+        }
+      }
+    },
     "%@ (step %ld of %ld)": {
       "localizations": {
         "zh-Hans": {

@@ -14,6 +14,7 @@
 import Foundation
 import Combine
 import UIKit
+import CoreImage
 import OSLog
 import IDeviceSwift
 
@@ -61,6 +62,14 @@ enum InstallStepKind: String, CaseIterable, Sendable {
 		case .package: return .localized("Packaging the app")
 		case .handOff: return .localized("Handing to iOS")
 		case .install: return .localized("Installing")
+		}
+	}
+
+	/// The drawer's stage line while this step runs.
+	var stageTitle: String {
+		switch self {
+		case .sign: return .localized("Signing in progress")
+		default: return runningTitle
 		}
 	}
 
@@ -153,6 +162,16 @@ final class InstallJob: ObservableObject, Identifiable {
 	@Published private(set) var finishedAt: Date?
 	/// "2 of 5" for a job that is one app of a run.
 	@Published var runPosition: String?
+	/// An icon to show instead of loading one from `iconDirectory` (the demo).
+	@Published var presetIcon: UIImage?
+	/// The icon's average colour, for the drawer's ambient glow. Nil until
+	/// the icon has been read (and for a job with no icon).
+	@Published private(set) var iconColor: UIColor?
+	private var _isReadingIconColor = false
+
+	/// Average icon colours by icon identity, so a retry or a second job for
+	/// the same app does not read the icon again.
+	private static var _iconColorCache: [String: UIColor] = [:]
 
 	/// The user pressed Cancel. Work that cannot be stopped halfway (signing)
 	/// finishes, and nothing after it is started.
@@ -233,6 +252,65 @@ final class InstallJob: ObservableObject, Identifiable {
 	func elapsed(at now: Date = Date()) -> TimeInterval {
 		let start = steps.compactMap(\.startedAt).min() ?? createdAt
 		return max(0, (finishedAt ?? now).timeIntervalSince(start))
+	}
+
+	/// The key the drawer remembers this app by (the log hint's count).
+	var appKey: String {
+		bundleIDs.first ?? appName
+	}
+
+	// MARK: Icon colour
+
+	/// The drawer has an icon for this job: work out its average colour once,
+	/// off the main thread.
+	func noteIcon(_ image: UIImage) {
+		guard iconColor == nil, !_isReadingIconColor else { return }
+		let key = presetIcon != nil ? "preset:\(id)" : (iconDirectory?.path ?? appKey)
+		if let cached = Self._iconColorCache[key] {
+			iconColor = cached
+			return
+		}
+		guard let cgImage = image.cgImage else { return }
+		_isReadingIconColor = true
+		Task { [weak self] in
+			let color = await Task.detached(priority: .utility) {
+				InstallJob.averageColor(of: cgImage)
+			}.value
+			guard let self else { return }
+			self._isReadingIconColor = false
+			guard let color else { return }
+			Self._iconColorCache[key] = color
+			self.iconColor = color
+		}
+	}
+
+	/// The average colour of an image: Core Image's area average, one pixel.
+	nonisolated static func averageColor(of image: CGImage) -> UIColor? {
+		let input = CIImage(cgImage: image)
+		guard let filter = CIFilter(name: "CIAreaAverage", parameters: [
+			kCIInputImageKey: input,
+			kCIInputExtentKey: CIVector(cgRect: input.extent),
+		]), let output = filter.outputImage else { return nil }
+		var pixel = [UInt8](repeating: 0, count: 4)
+		let context = CIContext(options: [.workingColorSpace: NSNull(), .useSoftwareRenderer: false])
+		context.render(
+			output,
+			toBitmap: &pixel,
+			rowBytes: 4,
+			bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+			format: .RGBA8,
+			colorSpace: nil
+		)
+		let alpha = CGFloat(pixel[3]) / 255
+		guard alpha > 0.05 else { return nil }
+		// Premultiplied: undo it so a rounded icon's transparent corners do not
+		// darken the colour.
+		return UIColor(
+			red: min(1, CGFloat(pixel[0]) / 255 / alpha),
+			green: min(1, CGFloat(pixel[1]) / 255 / alpha),
+			blue: min(1, CGFloat(pixel[2]) / 255 / alpha),
+			alpha: 1
+		)
 	}
 
 	// MARK: Identity
@@ -759,6 +837,7 @@ final class InstallJobCenter: ObservableObject {
 			bundleID: "com.google.ios.youtube",
 			version: "15.49.4"
 		)
+		job.presetIcon = Self._demoIcon()
 		jobs.append(job)
 		InstallDrawerPresenter.shared.debugHoldOpen = holdOpen
 
@@ -813,6 +892,31 @@ final class InstallJobCenter: ObservableObject {
 				await sleep(0.4)
 			}
 			job.complete()
+		}
+	}
+
+	/// A red tile standing in for the demo app's icon, so the drawer's ambient
+	/// glow (the icon's average colour) can be seen in the simulator.
+	private static func _demoIcon() -> UIImage {
+		let size = CGSize(width: 120, height: 120)
+		let format = UIGraphicsImageRendererFormat()
+		format.scale = 1
+		return UIGraphicsImageRenderer(size: size, format: format).image { context in
+			let colors = [
+				UIColor(red: 1, green: 0x4D / 255, blue: 0x4D / 255, alpha: 1).cgColor,
+				UIColor(red: 0xC4 / 255, green: 0, blue: 0x1A / 255, alpha: 1).cgColor,
+			] as CFArray
+			if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+				context.cgContext.drawLinearGradient(
+					gradient,
+					start: .zero,
+					end: CGPoint(x: size.width, y: size.height),
+					options: []
+				)
+			}
+			let glyph = UIImage(systemName: "play.rectangle.fill")?
+				.withTintColor(.white, renderingMode: .alwaysOriginal)
+			glyph?.draw(in: CGRect(x: 30, y: 36, width: 60, height: 48))
 		}
 	}
 	#endif

@@ -217,7 +217,7 @@ struct WSOneViewGetButton: View {
 			}
 		}
 		.animation(.easeInOut(duration: 0.3), value: phase)
-		.sheet(isPresented: $_presentingInstall) {
+		.installDrawer(isPresented: $_presentingInstall) {
 			if let installed = _newestSigned() {
 				InstallPreviewView(app: installed)
 			}
@@ -229,7 +229,7 @@ struct WSOneViewGetButton: View {
 				SigningView(app: imported)
 			}
 		}
-		.sheet(item: $_signedInstallApp) { app in
+		.installDrawer(item: $_signedInstallApp) { app in
 			InstallPreviewView(app: app.base)
 		}
 		.onAppear {
@@ -397,7 +397,7 @@ struct OneViewInstallView: View {
 			.toolbar {
 				NBToolbarButton(role: .dismiss)
 			}
-			.sheet(isPresented: $_presentingInstall) {
+			.installDrawer(isPresented: $_presentingInstall) {
 				if let installed = _newestInstalled {
 					InstallPreviewView(app: installed)
 				}
@@ -407,7 +407,7 @@ struct OneViewInstallView: View {
 			}) { imported in
 				SigningView(app: imported)
 			}
-			.sheet(item: $_signedInstallApp) { app in
+			.installDrawer(item: $_signedInstallApp) { app in
 				InstallPreviewView(app: app.base)
 			}
 			.onAppear { _startedAt = Date() }

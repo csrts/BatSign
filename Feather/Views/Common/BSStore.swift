@@ -696,7 +696,7 @@ struct BSGetPill: View {
 		.buttonStyle(.plain)
 		.disabled(state == .unavailable || state == .signing)
 		.animation(.spring(response: 0.3, dampingFraction: 0.8), value: state)
-		.sheet(item: $presentingInstall) { signed in
+		.installDrawer(item: $presentingInstall) { signed in
 			InstallPreviewView(app: signed)
 		}
 		// The transfer's own publishers, not the manager's queue.
