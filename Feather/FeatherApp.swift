@@ -24,7 +24,9 @@ struct FeatherApp: App {
 	@StateObject var downloadManager = DownloadManager.shared
 	@StateObject private var autoUpdateManager = AutoUpdateManager.shared
 	@AppStorage("BatSign.biometricLock") private var _biometricLock = false
-	@State private var _isLocked = false
+	/// Seconds the app may spend in the background before Face ID is asked for
+	/// again. See `BSLockInterval`; a cold start always locks regardless.
+	@AppStorage(BSLockInterval.storageKey) private var _lockInterval = BSLockInterval.default.rawValue
 	let storage = Storage.shared
 
 	/// The user's appearance choice, as the one value every surface derives from.
@@ -91,10 +93,10 @@ struct FeatherApp: App {
 					)
 				}
 			}
-			// dear god help me
-			.fullScreenCover(isPresented: $_isLocked) {
-				WSLockView(onUnlock: { _isLocked = false })
-			}
+			// The lock screen is not presented from here any more: a root
+			// `fullScreenCover` cannot go up while a sheet is open, which left
+			// content on screen. `BSLockWindow` puts it in a window of its own,
+			// above every sheet and alert.
 			// The user's appearance choice, carried by SwiftUI itself rather than
 			// set once on a window. A window override is a snapshot of a decision;
 			// this is the decision, so every screen follows the setting — and
@@ -155,8 +157,9 @@ struct FeatherApp: App {
 				// the first install fail with "Cannot connect to 127.0.0.1".
 				FR.ensureUsableSSLCertificate()
 
+				// Cold start: always locked when the lock is on.
 				if _biometricLock {
-					_isLocked = true
+					BSLockWindow.show()
 				}
 			}
 			.onChange(of: scenePhase) { phase in
@@ -168,6 +171,22 @@ struct FeatherApp: App {
 					// changed while the app was away — or a first launch that
 					// raced the window's creation — is still right.
 					_applyAppearance()
+
+					// The lock, measured against how long the app was away. The
+					// departure is only known in memory, so a process the system
+					// killed in the meantime came back through `onAppear` and is
+					// already locked. The cover that hid the app switcher's
+					// snapshot stays a moment longer when the lock screen is on its
+					// way up, so the content is never shown in between.
+					let interval = BSLockInterval(storedValue: _lockInterval)
+					if BSLockClock.consumeShouldLock(after: interval) && _biometricLock {
+						BSLockWindow.show()
+					}
+					// Only now, and never on a timer: if the app is to be locked,
+					// the lock window is already visible above everything (it is
+					// made visible synchronously), so taking the cover off shows
+					// the lock screen and nothing else.
+					BSPrivacyCover.hide()
 
 					// Back in the foreground, and this is the moment the install
 					// hand-off has been waiting for.
@@ -200,8 +219,16 @@ struct FeatherApp: App {
 					// it up, and it would be suspended at the first moment the user
 					// looked away. That is the interruption this whole file is about.
 					AutoSignManager.shared.handleBackground()
+					// Only the background counts as leaving: `.inactive` is also
+					// Control Centre, a notification pulled down, or the Face ID
+					// sheet itself. The time is noted here and judged on return;
+					// "Immediately" locks now, as it always did.
 					if _biometricLock {
-						_isLocked = true
+						BSLockClock.markBackgrounded()
+						BSPrivacyCover.show()
+						if BSLockInterval(storedValue: _lockInterval) == .immediately {
+							BSLockWindow.show()
+						}
 					}
 				default:
 					break

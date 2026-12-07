@@ -10,6 +10,7 @@ import CoreData
 import NimbleViews
 import OSLog
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - View
 struct LibraryView: View {
@@ -234,17 +235,24 @@ struct LibraryView: View {
 				)
 				.ignoresSafeArea()
 			}
-			.alert(.localized("Import from URL"), isPresented: $_isDownloadingPresenting) {
-				TextField(.localized("URL"), text: $_alertDownloadString)
-					.textInputAutocapitalization(.never)
-				Button(.localized("Cancel"), role: .cancel) {
-					_alertDownloadString = ""
-				}
-				Button(.localized("OK")) {
-					if let url = URL(string: _alertDownloadString) {
-						_ = downloadManager.startDownload(from: url, id: "FeatherManualDownload_\(UUID().uuidString)")
+			// A sheet rather than an alert, so the field can have the system
+			// paste button beside it. What Import does is exactly what the
+			// alert's OK did.
+			.sheet(isPresented: $_isDownloadingPresenting) {
+				BSImportURLSheet(
+					text: $_alertDownloadString,
+					onCancel: {
+						_alertDownloadString = ""
+					},
+					onImport: {
+						if let url = URL(string: _alertDownloadString) {
+							_ = downloadManager.startDownload(from: url, id: "FeatherManualDownload_\(UUID().uuidString)")
+						}
 					}
-				}
+				)
+				.presentationDetents([.medium])
+				.presentationDragIndicator(.visible)
+				.modifier(BSSheetGround(color: BS.screen))
 			}
 				#if DEBUG
 					.onAppear {
@@ -273,6 +281,137 @@ struct LibraryView: View {
 			}
 		}
 	}
+
+// MARK: - Import from URL sheet
+
+/// The Import from URL input: the field, the system paste button, and the two
+/// answers.
+///
+/// On opening it looks at the clipboard without asking for it — pattern
+/// detection does not show the paste prompt — and only when that says the
+/// clipboard holds a web link is the link itself read. It goes into the field
+/// only if it points at an `.ipa` or `.tipa`. The paste button is the system's
+/// own, which never prompts, and pastes whatever it is given.
+private struct BSImportURLSheet: View {
+	@Binding var text: String
+	let onCancel: () -> Void
+	let onImport: () -> Void
+
+	@Environment(\.dismiss) private var _dismiss
+	@State private var _didCheckClipboard = false
+
+	var body: some View {
+		NavigationStack {
+			Form {
+				Section {
+					HStack(spacing: 10) {
+						TextField(.localized("URL"), text: $text)
+							.textInputAutocapitalization(.never)
+							.autocorrectionDisabled()
+							.keyboardType(.URL)
+
+						PasteButton(supportedContentTypes: [.url, .plainText]) { providers in
+							_paste(from: providers)
+						}
+						.labelStyle(.iconOnly)
+						.buttonBorderShape(.capsule)
+					}
+				} footer: {
+					Text(.localized("Paste a link to an .ipa or .tipa file."))
+				}
+			}
+			.scrollContentBackground(.hidden)
+			.navigationTitle(.localized("Import from URL"))
+			.navigationBarTitleDisplayMode(.inline)
+			.toolbar {
+				ToolbarItem(placement: .cancellationAction) {
+					Button(.localized("Cancel")) {
+						onCancel()
+						_dismiss()
+					}
+				}
+				ToolbarItem(placement: .confirmationAction) {
+					Button(.localized("Import")) {
+						onImport()
+						_dismiss()
+					}
+				}
+			}
+		}
+		.onAppear {
+			guard !_didCheckClipboard else { return }
+			_didCheckClipboard = true
+			_fillFromClipboard()
+		}
+	}
+
+	/// What the paste button handed over: a URL if there is one, text otherwise.
+	private func _paste(from providers: [NSItemProvider]) {
+		guard let provider = providers.first else { return }
+		if provider.canLoadObject(ofClass: URL.self) {
+			_ = provider.loadObject(ofClass: URL.self) { url, _ in
+				guard let url else { return }
+				DispatchQueue.main.async {
+					text = url.absoluteString
+				}
+			}
+		} else if provider.canLoadObject(ofClass: String.self) {
+			_ = provider.loadObject(ofClass: String.self) { string, _ in
+				guard let string else { return }
+				DispatchQueue.main.async {
+					text = string.trimmingCharacters(in: .whitespacesAndNewlines)
+				}
+			}
+		}
+	}
+
+	private func _fillFromClipboard() {
+		let board = UIPasteboard.general
+		// `hasURLs` / `hasStrings` are answered without the paste prompt.
+		guard board.hasURLs || board.hasStrings else { return }
+
+		board.detectPatterns(for: [.probableWebURL]) { result in
+			guard
+				case .success(let patterns) = result,
+				patterns.contains(.probableWebURL)
+			else { return }
+
+			DispatchQueue.main.async {
+				// Reading the value is the one step that may prompt, and it is
+				// only taken once the clipboard is known to hold a link.
+				let raw: String?
+				if board.hasURLs {
+					raw = board.url?.absoluteString
+				} else {
+					raw = board.string
+				}
+				guard
+					text.isEmpty,
+					let raw,
+					let link = Self.packageLink(from: raw)
+				else { return }
+				text = link
+			}
+		}
+	}
+
+	/// The link, if it is a web link whose path ends in `.ipa` or `.tipa`.
+	///
+	/// The query and fragment are ignored, so a signed CDN link such as
+	/// `…/App.ipa?token=…` counts. The case of the extension does not matter.
+	static func packageLink(from raw: String) -> String? {
+		let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard
+			let components = URLComponents(string: trimmed),
+			let scheme = components.scheme?.lowercased(),
+			scheme == "http" || scheme == "https"
+		else { return nil }
+
+		let path = components.path.lowercased()
+		guard path.hasSuffix(".ipa") || path.hasSuffix(".tipa") else { return nil }
+		return trimmed
+	}
+}
 
 // MARK: - Add App sheet
 
@@ -410,7 +549,12 @@ extension LibraryView {
 			try? await Task.sleep(nanoseconds: 450_000_000)
 			switch kind {
 			case .files: _isImportingPresenting = true
-			case .url: _isDownloadingPresenting = true
+			case .url:
+				// Never the last link typed: the field starts empty and is only
+				// filled from the clipboard, by the sheet, when that holds a link
+				// to a package.
+				_alertDownloadString = ""
+				_isDownloadingPresenting = true
 			}
 		}
 	}
