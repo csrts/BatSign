@@ -62,6 +62,11 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	func extract() async throws {
 		// `ipa`/`tipa` are registered with Zip once, at launch (AppDelegate).
 		let download = self._download
+		// The install drawer's "Unpack" step starts here.
+		let importUUID = self._uuid
+		await MainActor.run {
+			InstallJobCenter.shared.noteUnpackStarted(appUUID: importUUID)
+		}
 		
 		try await withCheckedThrowingContinuation { continuation in
 			DispatchQueue.global(qos: .userInitiated).async {
@@ -219,6 +224,14 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		let cardName = _download?.cardName ?? bundle?.name ?? "App"
 		let cardID = _download?.liveID ?? autoIdentifier ?? _uuid
 		await MainActor.run {
+				// What happened before the signing job exists — the download and
+				// the unpacking — for the install drawer's log.
+				let delivered = _download.map { $0.bytesDownloaded > 0 ? $0.bytesDownloaded : $0.expectedBytes }
+				InstallJobCenter.shared.noteImported(
+					appUUID: _uuid,
+					downloadStarted: _download?.createdAt,
+					bytes: delivered
+				)
 				if isManualUpdateDownload {
 					_collectOrEnqueue(
 						uuid: _uuid, reason: .autoUpdate, name: cardName, id: cardID, identifier: autoIdentifier

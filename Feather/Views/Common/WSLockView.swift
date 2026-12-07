@@ -258,6 +258,11 @@ enum BSLockWindow {
 			?? scenes.first
 		else { return }
 
+		// The automatic install drawer is presented from the top view
+		// controller, which would now be this window's: it is taken down and
+		// held back until the unlock, so it never covers or steals the lock.
+		InstallDrawerPresenter.shared.isSuppressed = true
+
 		// A keyboard left up by a sheet's text field lives in a window above
 		// this one; put it away so nothing is typed into what is hidden.
 		UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -288,5 +293,8 @@ enum BSLockWindow {
 		_window = nil
 		// Hand key status back to the app's own window.
 		scene?.windows.first(where: { $0.windowLevel == .normal && !$0.isHidden })?.makeKey()
+		// Key status is back with the app's window, so the drawer (if its job
+		// is still running) is presented there again.
+		InstallDrawerPresenter.shared.isSuppressed = false
 	}
 }

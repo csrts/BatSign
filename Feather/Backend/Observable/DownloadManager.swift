@@ -48,6 +48,9 @@ class Download: Identifiable, ObservableObject, @unchecked Sendable {
 	}
 
 	@Published var state: TransferState = .downloading
+	/// When this transfer was created, for the install drawer's "average
+	/// speed" line.
+	let createdAt = Date()
 	@Published var progress: Double = 0.0
 	@Published var bytesDownloaded: Int64 = 0
 	@Published var totalBytes: Int64 = 0

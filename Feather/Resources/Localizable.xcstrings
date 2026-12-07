@@ -1,6 +1,46 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ (step %ld of %ld)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@（第 %2$ld/%3$ld 步）"
+          }
+        }
+      }
+    },
+    "%@ failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@失败"
+          }
+        }
+      }
+    },
+    "%@ · average %@/s": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · 平均 %2$@/s"
+          }
+        }
+      }
+    },
+    "%ld days left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余 %ld 天"
+          }
+        }
+      }
+    },
     "%@ · %@ downloaded, can resume": {
       "extractionState": "manual",
       "localizations": {
@@ -904,6 +944,366 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld个软件源"
+          }
+        }
+      }
+    },
+    "Apply bundle ID rules": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用包名规则"
+          }
+        }
+      }
+    },
+    "Applying bundle ID rules": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在应用包名规则"
+          }
+        }
+      }
+    },
+    "BatSign stopped waiting for the install. Check your Home Screen.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BatSign 已停止等待安装。请查看主屏幕。"
+          }
+        }
+      }
+    },
+    "Download IPA": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下载 IPA"
+          }
+        }
+      }
+    },
+    "Downloading IPA": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在下载 IPA"
+          }
+        }
+      }
+    },
+    "Failed: %@ — trying once more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失败：%@ — 再试一次"
+          }
+        }
+      }
+    },
+    "Hand to iOS to install": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "交给系统安装"
+          }
+        }
+      }
+    },
+    "Handed to iOS — confirm the install": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已交给 iOS — 请确认安装"
+          }
+        }
+      }
+    },
+    "Handing to iOS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在交给系统安装"
+          }
+        }
+      }
+    },
+    "Hold and drag up for the detailed log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按住向上拖，查看详细日志"
+          }
+        }
+      }
+    },
+    "Install log": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装日志"
+          }
+        }
+      }
+    },
+    "Install log · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装日志 · %@"
+          }
+        }
+      }
+    },
+    "Install server ready": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装服务器已就绪"
+          }
+        }
+      }
+    },
+    "Installation complete": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装完成"
+          }
+        }
+      }
+    },
+    "Installed · took %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装 · 用时 %@"
+          }
+        }
+      }
+    },
+    "Installing over the pairing tunnel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在通过配对隧道安装"
+          }
+        }
+      }
+    },
+    "iOS asked for the install manifest": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 已请求安装清单"
+          }
+        }
+      }
+    },
+    "iOS has not taken the install request yet": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 尚未接受安装请求"
+          }
+        }
+      }
+    },
+    "Local install server ready": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地安装服务器已就绪"
+          }
+        }
+      }
+    },
+    "Local server unavailable — using the pairing tunnel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地服务器不可用 — 改用配对隧道"
+          }
+        }
+      }
+    },
+    "Modify the app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改 App"
+          }
+        }
+      }
+    },
+    "Package": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打包"
+          }
+        }
+      }
+    },
+    "Packaging the app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打包"
+          }
+        }
+      }
+    },
+    "Read certificate and profile": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取证书和描述文件"
+          }
+        }
+      }
+    },
+    "Reading certificate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取证书"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
+    "Seal the signature": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "封装签名"
+          }
+        }
+      }
+    },
+    "Sending the app to iOS": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在把 App 发送给 iOS"
+          }
+        }
+      }
+    },
+    "Sending to the device %ld%%": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发送到设备 %ld%%"
+          }
+        }
+      }
+    },
+    "The app was removed from the Library.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App 已从资源库中移除。"
+          }
+        }
+      }
+    },
+    "The job stopped before the app could be installed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务在安装前已停止。"
+          }
+        }
+      }
+    },
+    "The provisioning profile does not include this device.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "描述文件不包含此设备。"
+          }
+        }
+      }
+    },
+    "Unchanged · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未更改 · %@"
+          }
+        }
+      }
+    },
+    "Unpack the package": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解压安装包"
+          }
+        }
+      }
+    },
+    "Unpacking": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在解压"
+          }
+        }
+      }
+    },
+    "Waiting for you to come back to BatSign": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你回到 BatSign 后继续"
           }
         }
       }

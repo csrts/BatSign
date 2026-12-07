@@ -98,6 +98,8 @@ struct FeatherApp: App {
 			// `fullScreenCover` cannot go up while a sheet is open, which left
 			// content on screen. `BSLockWindow` puts it in a window of its own,
 			// above every sheet and alert.
+			// The install drawer stays out of the way while it is up:
+			// `BSLockWindow.show()`/`hide()` suppress and restore it.
 			// The user's appearance choice, carried by SwiftUI itself rather than
 			// set once on a window. A window override is a snapshot of a decision;
 			// this is the decision, so every screen follows the setting — and
@@ -283,6 +285,12 @@ struct FeatherApp: App {
 	///     -islandfit                           measure every string the compact
 	///                                          island can be asked to draw, at the
 	///                                          font the island draws it with
+	///     -drawerdemo                          drive the automatic install drawer
+	///                                          through every step with fake timing
+	///                                          (no certificate, no install)
+	///     -drawerdemofail                      the same, ending in a signing failure
+	///     -drawerdemoexpand                    keep the drawer open at full height,
+	///                                          so the log can be looked at
 	///
 	/// The `-download` hook waits, because the certificate import and the source
 	/// fetch above it are asynchronous and a transfer started before them would
@@ -298,6 +306,16 @@ struct FeatherApp: App {
 		func value(after flag: String) -> String? {
 			guard let index = arguments.firstIndex(of: flag), arguments.count > index + 1 else { return nil }
 			return arguments[index + 1]
+		}
+
+		// The automatic install drawer, without a certificate or a device: a
+		// fake job walks every step so the drawer and its log can be looked at
+		// in the simulator.
+		if arguments.contains("-drawerdemo") || arguments.contains("-drawerdemofail") {
+			InstallJobCenter.shared.runDemo(
+				fail: arguments.contains("-drawerdemofail"),
+				holdOpen: arguments.contains("-drawerdemoexpand")
+			)
 		}
 
 		// The appearance, switched on the clock.
