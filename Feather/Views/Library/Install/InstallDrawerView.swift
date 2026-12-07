@@ -277,6 +277,9 @@ struct InstallDrawerPanel: View {
 		.frame(height: chrome.isExpanded ? _maxHeight : nil, alignment: .top)
 		.background(InstallDrawerAmbientGlow(job: job, shape: _shape))
 		.modifier(InstallDrawerSurface(shape: _shape))
+		// The glass surface renders a halo of what is behind it past its own
+		// edge; clipping here keeps the ambient glow inside the panel.
+		.clipShape(_shape)
 		.background(InstallDrawerShadow(shape: _shape))
 		.overlay(alignment: .topTrailing) { _cancelButton() }
 		.offset(y: _dragOffset)
