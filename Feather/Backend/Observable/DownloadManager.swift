@@ -10,8 +10,44 @@ import Combine
 import UIKit.UIImpactFeedbackGenerator
 import UserNotifications
 import OSLog
+import Network
 
-class Download: Identifiable, @unchecked Sendable {
+/// `ObservableObject` so a row can observe one transfer directly (the install
+/// drawer's step 1 does); the `@Published` properties were already here and every
+/// existing `$progress`-style subscriber keeps working unchanged.
+class Download: Identifiable, ObservableObject, @unchecked Sendable {
+	/// Where a transfer is in its life, beyond the raw byte counts.
+	///
+	/// Only ever written on the main thread (through
+	/// `DownloadManager._setState`, which also ticks the manager so views that
+	/// observe the manager rather than the transfer redraw too).
+	enum TransferState: Equatable {
+		/// Bytes are moving, or about to.
+		case downloading
+		/// The network is gone; the transfer resumes on its own when it is back.
+		case waitingForNetwork
+		/// A transient failure; waiting out the backoff before attempt `attempt`.
+		case retrying(attempt: Int)
+		/// The package arrived and was imported into the Library. `signing` is
+		/// whether the signing pipeline had picked it up at that moment.
+		case completed(signing: Bool)
+		/// The transfer stopped and gave up. `canResume` transfers stay in
+		/// `DownloadManager.failedDownloads` so the user can pick them up again
+		/// from `bytesSoFar` with `DownloadManager.resume(_:)`.
+		case failed(reason: String, bytesSoFar: Int64, canResume: Bool)
+
+		var isFailed: Bool {
+			if case .failed = self { return true }
+			return false
+		}
+
+		var isCompleted: Bool {
+			if case .completed = self { return true }
+			return false
+		}
+	}
+
+	@Published var state: TransferState = .downloading
 	/// When this transfer was created, for the install drawer's "average
 	/// speed" line.
 	let createdAt = Date()
@@ -48,13 +84,26 @@ class Download: Identifiable, @unchecked Sendable {
 	/// meaningless extremes.
 	private var _rateWindowStart: Date?
 	private var _rateWindowBytes: Int64 = 0
-	private(set) var bytesPerSecond: Double = 0
+	/// Smoothed transfer rate. Published so the install drawer can show it live.
+	@Published private(set) var bytesPerSecond: Double = 0
+	/// Seconds left at the smoothed rate, or nil while that is unknowable
+	/// (no size, no current rate). Published alongside the rate.
+	@Published private(set) var etaSeconds: Double?
 
-	/// How long a rate window is. Long enough to smooth a burst, short enough
-	/// that a link which speeds up or stalls is visible within a second or two.
-	private static let rateWindow: TimeInterval = 1.0
+	/// How often a sample is folded into the estimate. Short, so the first
+	/// reading appears quickly; the smoothing below does the averaging.
+	private static let rateWindow: TimeInterval = 0.5
+
+	/// Time constant of the exponential moving average. A sample's weight
+	/// decays to 1/e after this long, so the rate effectively averages the
+	/// last ~2–3 s: bursts are smoothed, a real change shows within seconds.
+	private static let rateSmoothing: TimeInterval = 2.5
 
 	/// Fold a fresh byte count into the rate estimate.
+	///
+	/// A time-weighted EMA rather than a fixed blend: the weight of each sample
+	/// is `1 - e^(-Δt/τ)`, so irregular callback spacing (URLSession delivers
+	/// in bursts, and the hop to main is throttled) does not skew the average.
 	func noteTransfer(bytes: Int64) {
 		let now = Date()
 		guard let start = _rateWindowStart else {
@@ -68,19 +117,47 @@ class Download: Identifiable, @unchecked Sendable {
 		let delta = bytes - _rateWindowBytes
 		_rateWindowStart = now
 		_rateWindowBytes = bytes
-		guard delta > 0 else {
-			// A window with nothing in it is a stall, and saying so is honest.
-			// The next window with bytes in it puts the rate back.
-			bytesPerSecond = 0
-			_rateMeasuredAt = now
+		guard delta >= 0 else {
+			// The count went backwards: the transfer restarted from zero (the
+			// server ignored the range, or resume data was refused). The old
+			// rate described a different request.
+			resetRate()
+			_rateWindowStart = now
+			_rateWindowBytes = bytes
 			return
 		}
 		let measured = Double(delta) / elapsed
-		// Smoothed, so one slow tick does not swing the number being read.
+		let alpha = 1 - exp(-elapsed / Self.rateSmoothing)
 		bytesPerSecond = bytesPerSecond == 0
 			? measured
-			: (bytesPerSecond * 0.6) + (measured * 0.4)
-		_rateMeasuredAt = now
+			: bytesPerSecond + alpha * (measured - bytesPerSecond)
+		// Only a window with bytes in it refreshes the "measured at" stamp: a
+		// silent transfer decays toward zero and then reads as not current, so
+		// neither the speed nor the ETA is advertised for a stopped download.
+		if delta > 0 {
+			_rateMeasuredAt = now
+		}
+		_updateETA()
+	}
+
+	/// Forget the rate, for a transfer that starts again from nothing or that
+	/// is no longer moving (failed, waiting for the network).
+	func resetRate() {
+		_rateWindowStart = nil
+		_rateWindowBytes = 0
+		_rateMeasuredAt = nil
+		if bytesPerSecond != 0 { bytesPerSecond = 0 }
+		if etaSeconds != nil { etaSeconds = nil }
+	}
+
+	private func _updateETA() {
+		let total = expectedBytes
+		guard rateIsCurrent, bytesPerSecond > 1024, total > 0, bytesDownloaded < total else {
+			etaSeconds = nil
+			return
+		}
+		let seconds = Double(total - bytesDownloaded) / bytesPerSecond
+		etaSeconds = seconds.isFinite ? max(seconds, 0) : nil
 	}
 
 	/// When the rate was last computed from real bytes.
@@ -153,6 +230,22 @@ class Download: Identifiable, @unchecked Sendable {
 	/// stopped moving, with the range the system kept for it. Separate from
 	/// `didRetryInBackground`, which is about a transfer that never started.
 	var resumeAttempts = 0
+	/// The byte count the last automatic retry started from. Once the transfer
+	/// has moved well past it, the retry counter is reset: the cap is on
+	/// *consecutive* failures, not on how many hiccups a long download may have.
+	var bytesAtLastRetry: Int64 = 0
+	/// Whether the running task was created from resume data. A resume-data
+	/// task that fails for a non-network reason is treated as "the resume data
+	/// is no good" and the transfer is restarted from scratch once.
+	var startedFromResumeData = false
+	/// The resume data the running task was started from, kept so a transient
+	/// server error (5xx) on the resumed request can try the same range again.
+	var resumeDataInFlight: Data?
+	/// The task whose HTTP status has already been checked on its first byte.
+	var checkedResponseOf: ObjectIdentifier?
+	/// A short, user-readable cause for the latest transient failure
+	/// ("Connection lost", "HTTP 503"), used when the retries run out.
+	var lastFailureReason: String?
 	#if DEBUG
 	/// Set by the `-killmidway` drill, so a socket can be taken away in the
 	/// middle of a transfer the way a suspension takes it.
@@ -269,6 +362,37 @@ class DownloadManager: NSObject, ObservableObject {
 	var manualDownloads: [Download] {
 		downloads.filter { isManualDownload($0.id) }
 	}
+
+	/// Transfers that failed but can be picked up again with `resume(_:)`.
+	///
+	/// Kept *out of* `downloads` on purpose: a dozen call sites (the keep-alive,
+	/// the signing queue, the store rows, the stall sweep) read `downloads` as
+	/// "work in progress", and a stopped transfer is not that. The install drawer reads
+	/// both. Main thread only. Bounded, oldest first out.
+	@Published private(set) var failedDownloads: [Download] = []
+	private static let maxFailedKept = 6
+
+	/// Transfers whose package just reached the Library, for the install drawer's
+	/// "done" state. Each one leaves this list on its own after
+	/// `completedLinger`. Main thread only.
+	@Published private(set) var completedDownloads: [Download] = []
+	static let completedLinger: TimeInterval = 2.5
+
+	/// Move a transfer to a new state on the main thread, and tick the manager
+	/// so views observing only the manager notice.
+	func _setState(_ download: Download, _ state: Download.TransferState) {
+		let apply: () -> Void = { [weak self] in
+			guard download.state != state else { return }
+			download.state = state
+			self?.progressDidMove()
+		}
+		if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+	}
+
+	/// Whether the device currently has a usable network path, as reported by
+	/// `NWPathMonitor`. Main thread only. Optimistic until the first update.
+	private(set) var isNetworkAvailable = true
+	private let _pathMonitor = NWPathMonitor()
 
 	private var _session: URLSession!
 
@@ -393,6 +517,17 @@ class DownloadManager: NSObject, ObservableObject {
 		downloads.remove(at: index)
 		Self.log.notice("download: dropped \(download.id.prefix(8), privacy: .public) — \(self.downloads.count, privacy: .public) left in memory, [\(self._registryDescription, privacy: .public)] in the registry")
 
+		// A transfer that failed for a reason the network can fix stays
+		// visible, with the bytes it reached, until the user resumes or
+		// dismisses it. Its resume data rides along on the object.
+		if case .failed(_, _, true) = download.state,
+		   !failedDownloads.contains(where: { $0 === download }) {
+			failedDownloads.append(download)
+			if failedDownloads.count > Self.maxFailedKept {
+				failedDownloads.removeFirst(failedDownloads.count - Self.maxFailedKept)
+			}
+		}
+
 		#if !targetEnvironment(macCatalyst)
 		_updateBackgroundAudioState()
 		#endif
@@ -413,10 +548,23 @@ class DownloadManager: NSObject, ObservableObject {
 	/// Called from the delegate's own queue as well as from the main actor; the
 	/// reporting itself lands on the main actor.
 	@MainActor
-	private func _fail(_ download: Download, reason: String) {
+	private func _fail(
+		_ download: Download,
+		reason: String,
+		resumable: Bool = false,
+		shortReason: String? = nil
+	) {
 		let name = download.cardName
 		let identifier = download.liveID
-		Self.log.error("download: failed \(download.id.prefix(8), privacy: .public) — \(reason, privacy: .public)")
+		// The install drawer's failed state. `_drop`, which every failure path calls
+		// next, keeps a resumable one in `failedDownloads`.
+		download.resetRate()
+		_setState(download, .failed(
+			reason: shortReason ?? reason,
+			bytesSoFar: download.bytesDownloaded,
+			canResume: resumable
+		))
+		Self.log.error("download: failed \(download.id.prefix(8), privacy: .public) — \(reason, privacy: .public) (resumable: \(resumable, privacy: .public))")
 		LiveStatus.finish(success: false, appName: name, detail: reason, appID: identifier)
 		AutoSignManager.shared.announceDownloadFailed(name: name, identifier: identifier, message: reason)
 		// The job is over and it did not work: the grant the system gave for it
@@ -438,6 +586,16 @@ class DownloadManager: NSObject, ObservableObject {
 	@MainActor
 	private func _noteDelivered(_ download: Download) {
 		AutoSignManager.shared.announceDownloadFinished(name: download.cardName)
+
+		// The install drawer's "done" state: shown for `completedLinger`, then gone.
+		// Whether signing has picked the package up decides the wording.
+		let signing = AutoSignManager.shared.currentJob != nil || !AutoSignManager.shared.queue.isEmpty
+		_setState(download, .completed(signing: signing))
+		guard !completedDownloads.contains(where: { $0 === download }) else { return }
+		completedDownloads.append(download)
+		DispatchQueue.main.asyncAfter(deadline: .now() + Self.completedLinger) { [weak self] in
+			self?.completedDownloads.removeAll { $0 === download }
+		}
 	}
 
 	/// How long a transfer may move nothing before it is treated as stalled.
@@ -576,7 +734,9 @@ class DownloadManager: NSObject, ObservableObject {
 	@MainActor
 	private func _sweepSilentTransfers() {
 		let deadline = Date().addingTimeInterval(-Self.midTransferStallWindow)
-		for download in downloads where download.progress < 0.999 {
+		// Only transfers that claim to be moving: one waiting for the network or
+		// sitting out a retry backoff is silent on purpose.
+		for download in downloads where download.progress < 0.999 && download.state == .downloading {
 			guard let last = _lastByteAt[download.id], last < deadline else { continue }
 			// Stamped before anything is taken down, so the next pass of the
 			// sweep does not fire again over the revival that is about to run.
@@ -616,46 +776,83 @@ class DownloadManager: NSObject, ObservableObject {
 		_revive(download, after: 0.5)
 	}
 
-	/// How many times a transfer whose bytes stopped is picked up again.
+	/// How many times in a row a transfer whose bytes stopped is picked up again
+	/// before it is declared failed (and left resumable by hand).
 	///
 	/// A download that has already been paid for is not thrown away at whatever
 	/// fraction it reached: the socket that died is replaced by a new one, and
-	/// the bytes past it are the same bytes. Four attempts, each asking for the
-	/// range the system kept, ride out a suspension, a handover between
-	/// networks, and a mirror that dropped the connection.
-	static let resumeAttempts = 4
+	/// the bytes past it are the same bytes. The counter resets once a retry has
+	/// moved real bytes again (see `bytesAtLastRetry`), so this caps consecutive
+	/// failures rather than the hiccups of a long download.
+	static let resumeAttempts = 3
+
+	/// Backoff before each automatic retry: 2 s, 5 s, 10 s.
+	static let retryBackoff: [TimeInterval] = [2, 5, 10]
+
+	static func backoff(forAttempt attempt: Int) -> TimeInterval {
+		retryBackoff[min(max(attempt - 1, 0), retryBackoff.count - 1)]
+	}
+
+	/// Moved this far past the byte count a retry started from, the transfer is
+	/// healthy again and the retry counter starts over.
+	static let retryResetBytes: Int64 = 512 * 1024
 
 	/// Pick a stopped transfer up again, from where it stopped.
+	///
+	/// - Parameters:
+	///   - delay: how long to wait first (the backoff); the transfer shows
+	///     `.retrying` meanwhile.
+	///   - countsAsAttempt: false for a restart that is not a failure of its
+	///     own — the network coming back after `.waitingForNetwork`.
 	@MainActor
-	private func _revive(_ download: Download, after delay: TimeInterval) {
-		guard download.resumeAttempts < Self.resumeAttempts else {
-			let moved = Download.byteFormatter.string(fromByteCount: download.bytesDownloaded)
-			Self.log.error("download: \(download.id.prefix(8), privacy: .public) stopped \(download.resumeAttempts, privacy: .public) times, last at \(moved, privacy: .public) — giving up")
-			_fail(download, reason: String(localized: "The connection kept dropping after \(moved). Try again on a steadier network."))
-			_drop(download)
-			return
+	private func _revive(_ download: Download, after delay: TimeInterval, countsAsAttempt: Bool = true) {
+		if countsAsAttempt {
+			guard download.resumeAttempts < Self.resumeAttempts else {
+				let moved = Download.byteFormatter.string(fromByteCount: download.bytesDownloaded)
+				Self.log.error("download: \(download.id.prefix(8), privacy: .public) stopped \(download.resumeAttempts, privacy: .public) times, last at \(moved, privacy: .public) — giving up")
+				// Resumable: the bytes so far (and the resume data, if the system
+				// kept any) stay with the transfer, and "Continue" picks it up.
+				_fail(
+					download,
+					reason: String(localized: "The connection kept dropping after \(moved). Try again on a steadier network."),
+					resumable: true,
+					shortReason: download.lastFailureReason ?? .localized("Connection lost")
+				)
+				_drop(download)
+				return
+			}
+			download.resumeAttempts += 1
 		}
-		download.resumeAttempts += 1
 		let attempt = download.resumeAttempts
+		if delay > 0 {
+			_setState(download, .retrying(attempt: max(attempt, 1)))
+			// Nothing is moving during the backoff; don't advertise a speed.
+			download.resetRate()
+		}
 
 		let start: () -> Void = { [weak self] in
 			guard let self else { return }
 			// Somebody ended it in the meantime — the row's cancel, the job
 			// stopped from the card. A revival must not resurrect that.
 			guard self.downloads.contains(where: { $0 === download }) else { return }
-
-			let task: URLSessionDownloadTask
-			if let data = download.resumeData, !data.isEmpty {
-				task = self._session.downloadTask(withResumeData: data)
-			} else {
-				// No range to ask for — a server that does not support them, or a
-				// task that never got far enough to have one. Starting over is the
-				// only thing left, and it is still better than a frozen card.
-				task = self._session.downloadTask(with: download.url)
+			// Something else (a manual resume, a repeated tap on Get) already
+			// started a task for it while this one waited: never run two.
+			if let task = download.task, task.state == .running || task.state == .suspended { return }
+			// Or it already finished and is being imported.
+			guard !download.didStartProcessing else { return }
+			// Or the network went away again while we waited: wait for it
+			// instead of burning an attempt on a request that cannot work.
+			guard self.isNetworkAvailable else {
+				self._waitForNetwork(download)
+				return
 			}
-			download.resumeData = nil
-			download.task = task
-			task.resume()
+
+			self._setState(download, .downloading)
+			download.bytesAtLastRetry = download.bytesDownloaded
+			// Resume data when the system kept a range, a fresh request
+			// otherwise — a server that does not support ranges, or a task that
+			// never got far enough to have one. Still better than a frozen card.
+			self._startTask(for: download)
 			#if DEBUG
 			download.revivedFromBytes = download.bytesDownloaded
 			#endif
@@ -695,6 +892,9 @@ class DownloadManager: NSObject, ObservableObject {
 	@MainActor
 	private func _stallCheckFired(id: String) {
 		guard let download = downloads.first(where: { $0.id == id }), download.bytesDownloaded == 0 else { return }
+		// Waiting for the network (or sitting out a backoff) is not a stall;
+		// the deadline is re-armed when the transfer is moving again.
+		guard download.state == .downloading else { return }
 
 		download.task?.cancel()
 
@@ -755,8 +955,32 @@ class DownloadManager: NSObject, ObservableObject {
 		// from where it stopped, instead of failing at whatever number it had
 		// reached.
 		configuration.waitsForConnectivity = true
+		// Large packages: a request may sit idle for a minute between packets on
+		// a poor link before it is called timed out (and retried, see
+		// `_isRecoverable`), and the whole transfer — including any time spent
+		// waiting for connectivity — is bounded at six hours instead of the
+		// default seven days.
+		configuration.timeoutIntervalForRequest = 60
+		configuration.timeoutIntervalForResource = 6 * 60 * 60
+		configuration.allowsExpensiveNetworkAccess = true
+		configuration.allowsConstrainedNetworkAccess = true
+		// A package is downloaded once and staged on disk; keeping a second copy
+		// in the URL cache only costs space.
+		configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+		configuration.urlCache = nil
 
 		_session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+
+		// Network reachability, so a transfer that lost its connection waits for
+		// the network to come back instead of spending its retries on requests
+		// that cannot succeed. See `_waitForNetwork` / `_networkChanged`.
+		_pathMonitor.pathUpdateHandler = { [weak self] path in
+			let available = path.status == .satisfied
+			DispatchQueue.main.async {
+				self?._networkChanged(available: available)
+			}
+		}
+		_pathMonitor.start(queue: DispatchQueue(label: "app.batsign.ios.download.path"))
 	}
 
 	/// The transfer that can keep arriving while the app cannot: a background
@@ -786,10 +1010,170 @@ class DownloadManager: NSObject, ObservableObject {
 		#endif
 		configuration.allowsCellularAccess = true
 		configuration.httpMaximumConnectionsPerHost = 4
+		// Same bounds as the foreground session; the identifier is unchanged so
+		// a relaunch still reconnects to tasks the daemon is running.
+		configuration.timeoutIntervalForRequest = 60
+		configuration.timeoutIntervalForResource = 6 * 60 * 60
 
 		let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
 		_backgroundSession = session
 		return session
+	}
+
+	// MARK: - Starting, resuming, waiting for the network
+
+	/// Create and start the task for a transfer: from its resume data when it
+	/// has some, from its URL otherwise. Every (re)start on the foreground
+	/// session goes through here so the bookkeeping cannot drift.
+	@discardableResult
+	private func _startTask(for download: Download) -> URLSessionDownloadTask {
+		let task: URLSessionDownloadTask
+		if let data = download.resumeData, !data.isEmpty {
+			task = _session.downloadTask(withResumeData: data)
+			download.startedFromResumeData = true
+			download.resumeDataInFlight = data
+		} else {
+			task = _session.downloadTask(with: download.url)
+			download.startedFromResumeData = false
+			download.resumeDataInFlight = nil
+		}
+		download.resumeData = nil
+		download.checkedResponseOf = nil
+		download.task = task
+		task.resume()
+		return task
+	}
+
+	/// Pick a failed transfer up again, from the bytes it already has.
+	///
+	/// Uses the resume data the system handed back with the failure
+	/// (`NSURLSessionDownloadTaskResumeData`) when there is some; if the server
+	/// or the system refuses it, the delegate falls back to a fresh request
+	/// (see `didCompleteWithError`). This is what the install drawer's "Continue" calls.
+	func resume(_ download: Download) {
+		failedDownloads.removeAll { $0 === download }
+		download.state = .downloading
+		download.resumeAttempts = 0
+		download.lastFailureReason = nil
+		download.didStartProcessing = false
+		download.resetRate()
+		progressDidMove()
+		// The failure cleared the job record; this is a job again.
+		BSJobJournal.shared.record(
+			transfer: download.id,
+			url: download.url,
+			bundleID: download.bundleID,
+			name: download.cardName
+		)
+		resumeDownload(download)
+		DispatchQueue.main.async { [weak self] in
+			self?._noteByteArrival(for: download)
+		}
+	}
+
+	/// Park a transfer until the network is back. No attempt is spent and no
+	/// stall deadline runs while it waits.
+	@MainActor
+	private func _waitForNetwork(_ download: Download) {
+		_disarmStallCheck(for: download)
+		_lastByteAt[download.id] = nil
+		download.resetRate()
+		_setState(download, .waitingForNetwork)
+		Self.log.notice("download: \(download.id.prefix(8), privacy: .public) is waiting for the network at \(download.bytesDownloaded, privacy: .public) bytes")
+		LiveStatus.update(
+			phase: .downloading,
+			appName: download.cardName,
+			progress: download.transferProgress,
+			detail: .localized("Waiting for network…"),
+			progressKnown: download.expectedBytes > 0,
+			force: true,
+			appID: download.liveID,
+			mode: CompressionMode.stored.label
+		)
+		// The path may already be back by the time the failure was handled.
+		if isNetworkAvailable {
+			_revive(download, after: Self.backoff(forAttempt: 1), countsAsAttempt: false)
+		}
+	}
+
+	/// The network came or went.
+	@MainActor
+	private func _networkChanged(available: Bool) {
+		let wasAvailable = isNetworkAvailable
+		isNetworkAvailable = available
+		guard available, !wasAvailable else { return }
+
+		for download in downloads where download.state == .waitingForNetwork {
+			if let task = download.task, task.state == .running {
+				// URLSession was waiting on its own (`waitsForConnectivity`);
+				// it carries on by itself. Restart the stall clocks.
+				_setState(download, .downloading)
+				_noteByteArrival(for: download)
+				if download.bytesDownloaded == 0 { _armStallCheck(for: download) }
+			} else {
+				Self.log.notice("download: network is back — resuming \(download.id.prefix(8), privacy: .public)")
+				_revive(download, after: 0, countsAsAttempt: false)
+			}
+		}
+	}
+
+	/// A failure the network can fix: wait for it when it is gone, otherwise
+	/// retry after the backoff for the next attempt.
+	@MainActor
+	private func _retryTransient(_ download: Download, shortReason: String) {
+		download.lastFailureReason = shortReason
+		if !isNetworkAvailable {
+			_waitForNetwork(download)
+			return
+		}
+		let delay = Self.backoff(forAttempt: download.resumeAttempts + 1)
+		Self.log.notice("download: \(download.id.prefix(8), privacy: .public) retrying in \(delay, privacy: .public)s (\(shortReason, privacy: .public))")
+		_revive(download, after: delay)
+	}
+
+	/// The server answered the (first byte of the) request with a non-2xx
+	/// status. 4xx is final; 408/429/5xx are transient and retried; 416 on a
+	/// resumed request means the range is stale, so the file starts over.
+	@MainActor
+	private func _handleBadStatus(_ download: Download, status: Int) {
+		guard downloads.contains(where: { $0 === download }), !download.didStartProcessing else { return }
+		Self.log.error("download: \(download.id.prefix(8), privacy: .public) — the server answered HTTP \(status, privacy: .public)")
+
+		if status == 416, download.startedFromResumeData {
+			_restartFromScratch(download)
+			return
+		}
+		if status == 408 || status == 429 || (500...599).contains(status) {
+			// Try the same range again: the error page was not the file.
+			download.resumeData = download.resumeDataInFlight
+			_retryTransient(download, shortReason: "HTTP \(status)")
+			return
+		}
+		_removeProgressNotification(for: download)
+		_fail(
+			download,
+			reason: String(localized: "The server answered HTTP \(status) for this file."),
+			shortReason: "HTTP \(status)"
+		)
+		_drop(download)
+	}
+
+	/// Resume data that the server or the system would not accept: forget it
+	/// and fetch the file from the beginning. Not counted as a retry.
+	@MainActor
+	private func _restartFromScratch(_ download: Download) {
+		Self.log.notice("download: \(download.id.prefix(8), privacy: .public) — resume data refused, starting over")
+		download.resumeData = nil
+		download.resumeDataInFlight = nil
+		download.bytesDownloaded = 0
+		download.progress = 0
+		download.bytesAtLastRetry = 0
+		download.resetRate()
+		_setState(download, .downloading)
+		progressDidMove()
+		_startTask(for: download)
+		_noteByteArrival(for: download)
+		_armStallCheck(for: download)
 	}
 
 	/// The handler iOS hands over when it has woken the app for a background
@@ -911,6 +1295,18 @@ class DownloadManager: NSObject, ObservableObject {
 			}
 			resumeDownload(existingDownload)
 			return existingDownload
+		}
+
+		// The same file failed earlier and can be resumed: asking for it again
+		// continues from the bytes already fetched instead of starting over.
+		if let failed = failedDownloads.first(where: {
+			$0.url == url && ($0.sourceProvenance != nil) == requestHasSourceProvenance
+		}) {
+			if failed.declaredBytes == 0, expectedBytes > 0 {
+				failed.declaredBytes = expectedBytes
+			}
+			resume(failed)
+			return failed
 		}
 
 		let download = Download(
@@ -1133,16 +1529,10 @@ class DownloadManager: NSObject, ObservableObject {
 		// is in. Without that last branch a resume did nothing at all: the card
 		// said "Resuming…" and the bytes never moved, which is one of the shapes
 		// of "I tapped it and nothing happened".
-		if let resumeData = download.resumeData {
-			let task = _session.downloadTask(withResumeData: resumeData)
-			download.task = task
-			task.resume()
-		} else {
-			let url = download.task?.originalRequest?.url ?? download.url
-			let task = _session.downloadTask(with: url)
-			download.task = task
-			task.resume()
-		}
+		// `_startTask` uses the resume data when there is some and the URL
+		// otherwise; a bad resume blob falls back to a fresh request in
+		// `didCompleteWithError`.
+		_startTask(for: download)
 
 		DispatchQueue.main.async { [weak self] in
 			self?._armStallCheck(for: download)
@@ -1154,6 +1544,15 @@ class DownloadManager: NSObject, ObservableObject {
 	}
 
 	func cancelDownload(_ download: Download) {
+		// A failed transfer the user dismisses: nothing is running and its card
+		// already ended when it failed, so only the leftovers go.
+		if let index = failedDownloads.firstIndex(where: { $0 === download }) {
+			failedDownloads.remove(at: index)
+			download.resumeData = nil
+			download.resumeDataInFlight = nil
+			unregister(download)
+			return
+		}
 		download.task?.cancel()
 		_removeProgressNotification(for: download)
 		// A cancelled transfer is over on purpose. Nothing to pick up — but only
@@ -1953,6 +2352,24 @@ extension DownloadManager: URLSessionDownloadDelegate {
 	func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
 		guard let download = download(for: downloadTask) else { return }
 
+		// The status is known from the first byte on. A download task has no
+		// `didReceive response` callback, so it is checked here, once per task:
+		// an error page is not worth downloading to the end only to be refused
+		// at `didFinishDownloadingTo` (which still checks, for tiny bodies that
+		// finish before a progress tick).
+		if download.task === downloadTask, download.checkedResponseOf != ObjectIdentifier(downloadTask) {
+			download.checkedResponseOf = ObjectIdentifier(downloadTask)
+			if let status = _serverStatus(for: downloadTask), !(200...299).contains(status) {
+				// Cancelled here; the cancel reaches `didCompleteWithError` as
+				// NSURLErrorCancelled, which is ignored there by design.
+				downloadTask.cancel()
+				DispatchQueue.main.async { [weak self] in
+					self?._handleBadStatus(download, status: status)
+				}
+				return
+			}
+		}
+
 		// Throttled here, on the delegate queue, before the hop: the values are
 		// cumulative, so a skipped callback loses nothing the next one carries.
 		let fraction = totalBytesExpectedToWrite > 0
@@ -1962,6 +2379,21 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		guard download.transferThrottle.shouldEmit(fraction, isFinal: isFinal) else { return }
 
 		DispatchQueue.main.async {
+			// Bytes are arriving, so whatever the transfer was waiting for (the
+			// network, a backoff) is over.
+			if download.state == .waitingForNetwork {
+				self._setState(download, .downloading)
+			} else if case .retrying = download.state {
+				self._setState(download, .downloading)
+			}
+			// A retry that has carried the transfer well past where it stopped
+			// is a success: the retry budget starts over for the next hiccup.
+			if download.resumeAttempts > 0,
+			   totalBytesWritten > download.bytesAtLastRetry + Self.retryResetBytes {
+				download.resumeAttempts = 0
+				download.lastFailureReason = nil
+			}
+
 			// Bytes are moving, so the transfer is running and the deadline for
 			// its first one has nothing left to watch for — and the mid-transfer
 			// stall watch is re-armed on every arrival, so the card can only ever
@@ -2095,6 +2527,15 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		}
 
 		DispatchQueue.main.async {
+			// The task was started from resume data and failed for a reason that
+			// is not the network: the system or the server would not honour the
+			// range (the partial file was purged, the entity changed). Forget it
+			// and fetch the file from the start rather than failing.
+			if download.startedFromResumeData, !Self._isRecoverable(error) {
+				self._restartFromScratch(download)
+				return
+			}
+
 			// Nothing arrived and it failed. That is not a server's answer — the
 			// transfer never got far enough to have one — so the request is made
 			// once more through the background session, whose daemon owns its own
@@ -2122,25 +2563,72 @@ extension DownloadManager: URLSessionDownloadDelegate {
 				return
 			}
 
-			// The bytes already arrived and the socket carrying them did not
-			// survive — a suspension, a handover between networks, a mirror that
-			// dropped the connection. The transfer is not over: the system kept
-			// the range it had reached, and the request is made again from there.
-			// Failing at this point is what "it stops at a random percentage"
-			// was, on a phone whose screen locks in the middle of a download
-			// every day.
-			if download.bytesDownloaded > 0, Self._isRecoverable(error) {
+			// The socket did not survive — a suspension, a handover between
+			// networks, a mirror that dropped the connection, a timeout. The
+			// transfer is not over: the system kept the range it had reached
+			// (stored above from the error's userInfo), and the request is made
+			// again from there after a backoff — or, with no network at all,
+			// as soon as the network is back. Failing at this point is what "it
+			// stops at a random percentage" was, on a phone whose screen locks in
+			// the middle of a download every day.
+			if Self._isRecoverable(error) {
 				Self.log.error("download: \(download.id.prefix(8), privacy: .public) lost its connection at \(download.bytesDownloaded, privacy: .public) bytes — \(error.localizedDescription, privacy: .public); picking it up again")
-				self._revive(download, after: 1.5)
+				self._retryTransient(download, shortReason: Self._shortReason(for: error))
 				return
 			}
 
-			// The transfer is over and nothing arrived. Out of the list, and said
-			// out loud: the popup in the app, the notification outside it, and
-			// the activity log, all with the reason the system gave.
+			// The transfer is over. Out of the list (or, when the system kept a
+			// range, parked as resumable), and said out loud: the popup in the
+			// app, the notification outside it, and the activity log, all with
+			// the reason the system gave.
 			self._removeProgressNotification(for: download)
-			self._fail(download, reason: error.localizedDescription)
+			self._fail(
+				download,
+				reason: error.localizedDescription,
+				resumable: download.resumeData != nil,
+				shortReason: Self._shortReason(for: error)
+			)
 			self._drop(download)
+		}
+	}
+
+	/// URLSession is holding the request until the network is back
+	/// (`waitsForConnectivity`). Shown as "waiting for network" rather than as a
+	/// transfer that has silently stopped.
+	func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
+		guard let download = download(for: task), download.task === task else { return }
+		DispatchQueue.main.async {
+			self._disarmStallCheck(for: download)
+			self._lastByteAt[download.id] = nil
+			download.resetRate()
+			self._setState(download, .waitingForNetwork)
+		}
+	}
+
+	/// A few words for the install drawer's failed state ("Connection lost · …").
+	/// The full system sentence still goes to the log and the notification.
+	static func _shortReason(for error: Error) -> String {
+		let ns = error as NSError
+		guard ns.domain == NSURLErrorDomain else { return .localized("Download failed") }
+		switch ns.code {
+		case NSURLErrorTimedOut:
+			return .localized("Timed out")
+		case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff:
+			return .localized("No internet connection")
+		case NSURLErrorNetworkConnectionLost, NSURLErrorCallIsActive:
+			return .localized("Connection lost")
+		case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+			return .localized("Server not found")
+		case NSURLErrorCannotConnectToHost:
+			return .localized("Can't reach the server")
+		case NSURLErrorSecureConnectionFailed,
+			NSURLErrorServerCertificateUntrusted,
+			NSURLErrorServerCertificateHasBadDate,
+			NSURLErrorServerCertificateHasUnknownRoot,
+			NSURLErrorServerCertificateNotYetValid:
+			return .localized("Secure connection failed")
+		default:
+			return .localized("Download failed")
 		}
 	}
 
@@ -2197,3 +2685,4 @@ extension DownloadManager: URLSessionDownloadDelegate {
 		return detail
 	}
 }
+

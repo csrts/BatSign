@@ -148,6 +148,9 @@ struct BSBulkActionBar: View {
 	let action: () -> Void
 	let selectAll: () -> Void
 	let cancel: () -> Void
+	/// Removes the picked apps from the Library. Nil hides the button: a list
+	/// of source apps has nothing on this device to delete.
+	var delete: (() -> Void)? = nil
 
 	var body: some View {
 		VStack(spacing: 10) {
@@ -189,15 +192,43 @@ struct BSBulkActionBar: View {
 				.buttonStyle(.plain)
 			}
 
-			Button {
-				BSHaptics.tap()
-				action()
-			} label: {
-				Text(title)
+			HStack(spacing: 10) {
+				Button {
+					BSHaptics.tap()
+					action()
+				} label: {
+					Text(title)
+				}
+				.buttonStyle(BSPrimaryButtonStyle())
+				.disabled(count == 0)
+				.opacity(count == 0 ? 0.45 : 1)
+
+				if let delete {
+					Button {
+						BSHaptics.tap()
+						delete()
+					} label: {
+						Label("Delete", systemImage: "trash")
+							.font(.system(.headline, design: .rounded, weight: .semibold))
+							.foregroundStyle(Color.red)
+							.lineLimit(1)
+							.padding(.horizontal, 16)
+							.frame(maxHeight: .infinity)
+							.background(
+								Color.red.opacity(0.14),
+								in: RoundedRectangle(cornerRadius: BS.radiusControl, style: .continuous)
+							)
+							.contentShape(RoundedRectangle(cornerRadius: BS.radiusControl, style: .continuous))
+					}
+					.buttonStyle(.plain)
+					.fixedSize(horizontal: true, vertical: false)
+					.disabled(count == 0)
+					.opacity(count == 0 ? 0.45 : 1)
+				}
 			}
-			.buttonStyle(BSPrimaryButtonStyle())
-			.disabled(count == 0)
-			.opacity(count == 0 ? 0.45 : 1)
+			// The delete button is exactly as tall as the sign button beside it:
+			// the row takes the sign button's height and the delete fills it.
+			.fixedSize(horizontal: false, vertical: true)
 		}
 		.padding(.horizontal, 16)
 		.padding(.top, 12)

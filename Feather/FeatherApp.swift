@@ -24,7 +24,9 @@ struct FeatherApp: App {
 	@StateObject var downloadManager = DownloadManager.shared
 	@StateObject private var autoUpdateManager = AutoUpdateManager.shared
 	@AppStorage("BatSign.biometricLock") private var _biometricLock = false
-	@State private var _isLocked = false
+	/// Seconds the app may spend in the background before Face ID is asked for
+	/// again. See `BSLockInterval`; a cold start always locks regardless.
+	@AppStorage(BSLockInterval.storageKey) private var _lockInterval = BSLockInterval.default.rawValue
 	let storage = Storage.shared
 
 	/// The user's appearance choice, as the one value every surface derives from.
@@ -63,9 +65,6 @@ struct FeatherApp: App {
 	var body: some Scene {
 		WindowGroup {
 			VStack {
-				DownloadHeaderView(downloadManager: downloadManager)
-					.transition(.move(edge: .top).combined(with: .opacity))
-
 				VariedTabbarView()
 					.environment(\.managedObjectContext, storage.context)
 					.onOpenURL(perform: _handleURL)
@@ -82,7 +81,6 @@ struct FeatherApp: App {
 			// one, the iOS 27 blue otherwise. One colour, so the storefront's GET
 			// and the app's own buttons can never drift apart.
 			.tint(BS.accent)
-			.animation(.smooth, value: downloadManager.manualDownloads.description)
 			.onReceive(NotificationCenter.default.publisher(for: .heartbeatInvalidHost)) { _ in
 				DispatchQueue.main.async {
 					UIAlertController.showAlertWithOk(
@@ -91,16 +89,12 @@ struct FeatherApp: App {
 					)
 				}
 			}
-			// dear god help me
-			.fullScreenCover(isPresented: $_isLocked) {
-				WSLockView(onUnlock: { _isLocked = false })
-			}
-			// The automatic install drawer is presented from UIKit over whatever
-			// is on top; it must never cover the lock, and it comes back once
-			// the app is unlocked.
-			.onChange(of: _isLocked) { locked in
-				InstallDrawerPresenter.shared.isSuppressed = locked
-			}
+			// The lock screen is not presented from here any more: a root
+			// `fullScreenCover` cannot go up while a sheet is open, which left
+			// content on screen. `BSLockWindow` puts it in a window of its own,
+			// above every sheet and alert.
+			// The install drawer stays out of the way while it is up:
+			// `BSLockWindow.show()`/`hide()` suppress and restore it.
 			// The user's appearance choice, carried by SwiftUI itself rather than
 			// set once on a window. A window override is a snapshot of a decision;
 			// this is the decision, so every screen follows the setting — and
@@ -121,6 +115,10 @@ struct FeatherApp: App {
 				// said. The SwiftUI half of the same answer is `preferredColorScheme`
 				// on this view.
 				_applyAppearance()
+
+				// Downloads are step 1 of the install drawer: every download the
+				// user starts by hand brings the drawer up at once.
+				InstallJobCenter.shared.followDownloads()
 
 				// The same accent SwiftUI draws with: the user's tint, or the
 				// iOS 27 blue. UIKit controls (alerts, context menus) resolve the
@@ -161,9 +159,9 @@ struct FeatherApp: App {
 				// the first install fail with "Cannot connect to 127.0.0.1".
 				FR.ensureUsableSSLCertificate()
 
+				// Cold start: always locked when the lock is on.
 				if _biometricLock {
-					_isLocked = true
-					InstallDrawerPresenter.shared.isSuppressed = true
+					BSLockWindow.show()
 				}
 			}
 			.onChange(of: scenePhase) { phase in
@@ -175,6 +173,22 @@ struct FeatherApp: App {
 					// changed while the app was away — or a first launch that
 					// raced the window's creation — is still right.
 					_applyAppearance()
+
+					// The lock, measured against how long the app was away. The
+					// departure is only known in memory, so a process the system
+					// killed in the meantime came back through `onAppear` and is
+					// already locked. The cover that hid the app switcher's
+					// snapshot stays a moment longer when the lock screen is on its
+					// way up, so the content is never shown in between.
+					let interval = BSLockInterval(storedValue: _lockInterval)
+					if BSLockClock.consumeShouldLock(after: interval) && _biometricLock {
+						BSLockWindow.show()
+					}
+					// Only now, and never on a timer: if the app is to be locked,
+					// the lock window is already visible above everything (it is
+					// made visible synchronously), so taking the cover off shows
+					// the lock screen and nothing else.
+					BSPrivacyCover.hide()
 
 					// Back in the foreground, and this is the moment the install
 					// hand-off has been waiting for.
@@ -207,8 +221,16 @@ struct FeatherApp: App {
 					// it up, and it would be suspended at the first moment the user
 					// looked away. That is the interruption this whole file is about.
 					AutoSignManager.shared.handleBackground()
+					// Only the background counts as leaving: `.inactive` is also
+					// Control Centre, a notification pulled down, or the Face ID
+					// sheet itself. The time is noted here and judged on return;
+					// "Immediately" locks now, as it always did.
 					if _biometricLock {
-						_isLocked = true
+						BSLockClock.markBackgrounded()
+						BSPrivacyCover.show()
+						if BSLockInterval(storedValue: _lockInterval) == .immediately {
+							BSLockWindow.show()
+						}
 					}
 				default:
 					break
@@ -260,11 +282,16 @@ struct FeatherApp: App {
 	///                                          island can be asked to draw, at the
 	///                                          font the island draws it with
 	///     -drawerdemo                          drive the automatic install drawer
-	///                                          through every step with fake timing
-	///                                          (no certificate, no install)
+	///                                          through every step with fake timing,
+	///                                          starting with a fake download
+	///                                          (no network, certificate or install)
 	///     -drawerdemofail                      the same, ending in a signing failure
 	///     -drawerdemoexpand                    keep the drawer open at full height,
 	///                                          so the log can be looked at
+	///     -drawerdemodownloadonly              a download that ends in the Library
+	///                                          ("Added to Library", then away)
+	///     -drawerdemomulti                     two more downloads behind the first,
+	///                                          so the drawer says "2 more"
 	///
 	/// The `-download` hook waits, because the certificate import and the source
 	/// fetch above it are asynchronous and a transfer started before them would
@@ -285,10 +312,13 @@ struct FeatherApp: App {
 		// The automatic install drawer, without a certificate or a device: a
 		// fake job walks every step so the drawer and its log can be looked at
 		// in the simulator.
-		if arguments.contains("-drawerdemo") || arguments.contains("-drawerdemofail") {
+		let drawerDemoFlags = ["-drawerdemo", "-drawerdemofail", "-drawerdemodownloadonly", "-drawerdemomulti"]
+		if drawerDemoFlags.contains(where: { arguments.contains($0) }) {
 			InstallJobCenter.shared.runDemo(
 				fail: arguments.contains("-drawerdemofail"),
-				holdOpen: arguments.contains("-drawerdemoexpand")
+				holdOpen: arguments.contains("-drawerdemoexpand"),
+				downloadOnly: arguments.contains("-drawerdemodownloadonly"),
+				multi: arguments.contains("-drawerdemomulti")
 			)
 		}
 

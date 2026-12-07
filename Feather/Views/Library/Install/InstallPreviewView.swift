@@ -33,9 +33,10 @@ struct InstallPreviewView: View {
 	/// writes to, fed here by this sheet's own installer.
 	@StateObject private var drawerJob: InstallJob
 	@State private var _isObserving = false
-	@State private var drawerDetent: PresentationDetent
-	private let _collapsedDetent: PresentationDetent
-	private let _expandedDetent: PresentationDetent
+	/// The floating drawer this view is hosted in (`.installDrawer(item:)`).
+	@Environment(\.installDrawerChrome) private var _hostChrome
+	/// Only used if the view is ever shown outside the drawer container.
+	@StateObject private var _fallbackChrome = InstallDrawerChrome()
 	
 	init(app: AppInfoPresentable, isSharing: Bool = false) {
 		self.app = app
@@ -48,11 +49,6 @@ struct InstallPreviewView: View {
 			version: app.version
 		)
 		self._drawerJob = StateObject(wrappedValue: job)
-		let collapsed = PresentationDetent.height(InstallDrawerStyle.detentValue(for: InstallDrawerStyle.collapsedHeight))
-		let expanded = PresentationDetent.height(InstallDrawerStyle.detentValue(for: InstallDrawerStyle.expandedHeight))
-		self._collapsedDetent = collapsed
-		self._expandedDetent = expanded
-		self._drawerDetent = State(initialValue: collapsed)
 		let viewModel = InstallerStatusViewModel(isIdevice: UserDefaults.standard.integer(forKey: "Feather.installationMethod") == 1)
 		self._viewModel = StateObject(wrappedValue: viewModel)
 		// This used to be `try! ServerInstaller(...)` inside a view's
@@ -68,12 +64,7 @@ struct InstallPreviewView: View {
 	
 	// MARK: Body
 	var body: some View {
-		InstallDrawerContent(job: drawerJob, actions: _actions)
-		.modifier(InstallDrawerSheetStyle(
-			detent: $drawerDetent,
-			collapsed: _collapsedDetent,
-			expanded: _expandedDetent
-		))
+		InstallDrawerPanel(job: drawerJob, actions: _actions, chrome: _hostChrome ?? _fallbackChrome)
 		.sheet(isPresented: $_isWebviewPresenting) {
 			SafariRepresentableView(url: installer.pageEndpoint).ignoresSafeArea()
 		}
@@ -154,13 +145,13 @@ struct InstallPreviewView: View {
 	private var _actions: InstallDrawerActions {
 		InstallDrawerActions(
 			cancel: { _cancel() },
-			done: { dismiss() },
+			done: { _close() },
 			open: isSharing ? nil : {
 				UIApplication.openApp(with: app.identifier ?? "")
 			},
 			close: {
 				HeartbeatManager.shared.start(true)
-				dismiss()
+				_close()
 			},
 			retry: isSharing ? nil : { _retry() }
 		)
@@ -173,7 +164,17 @@ struct InstallPreviewView: View {
 		progressTask = nil
 		installer.stop()
 		archive?.clean()
-		dismiss()
+		_close()
+	}
+
+	/// Put the drawer away: through its container, or as a plain
+	/// presentation if it is not in one.
+	private func _close() {
+		if let chrome = _hostChrome {
+			chrome.requestDismiss()
+		} else {
+			dismiss()
+		}
 	}
 
 	/// Package and offer the install again, in the same drawer.
@@ -255,13 +256,17 @@ struct InstallPreviewView: View {
 					
 					if await !_useShareSheet {
 						await MainActor.run {
-							dismiss()
+							_close()
 						}
 					} else {
 						if let package {
 							await MainActor.run {
-								dismiss()
-								UIActivityViewController.show(activityItems: [package])
+								_close()
+								// After the drawer's exit: shown over the closing
+								// container, the share sheet would go with it.
+								DispatchQueue.main.asyncAfter(deadline: .now() + InstallDrawerStyle.exitDuration + 0.1) {
+									UIActivityViewController.show(activityItems: [package])
+								}
 							}
 						}
 					}
@@ -342,35 +347,5 @@ struct InstallPreviewView: View {
 
 	private func _normalizeInstallProgress(_ rawProgress: Double) -> Double {
 		min(1.0, max(0.0, (rawProgress - 0.6) / 0.3))
-	}
-}
-
-// MARK: - Sheet presentation
-
-/// The drawer's sheet: two heights, and the taller one only while it is held
-/// — let go and it springs back, which is what reveals the log on demand.
-struct InstallDrawerSheetStyle: ViewModifier {
-	@Binding var detent: PresentationDetent
-	let collapsed: PresentationDetent
-	let expanded: PresentationDetent
-
-	func body(content: Content) -> some View {
-		let base = content
-			.presentationDetents([collapsed, expanded], selection: $detent)
-			.presentationDragIndicator(.hidden)
-			.onChange(of: detent) { newValue in
-				guard newValue == expanded else { return }
-				withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-					detent = collapsed
-				}
-			}
-		if #available(iOS 16.4, *) {
-			base
-				.presentationCornerRadius(InstallDrawerStyle.cornerRadius)
-				.presentationBackground(InstallDrawerStyle.background)
-				.presentationContentInteraction(.resizes)
-		} else {
-			base
-		}
 	}
 }

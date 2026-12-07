@@ -26,6 +26,7 @@ struct BackupRestoreView: View {
 		"BatSign.notificationsEnabled",
 		"BatSign.badgeUpdates",
 		"BatSign.biometricLock",
+		"BatSign.lockInterval",
 		"BatSign.perAppAutoUpdate",
 		"BatSign.sourceAutoUpdate",
 		"BatSign.recentSearches",

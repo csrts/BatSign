@@ -1658,6 +1658,42 @@ final class AutoSignManager: ObservableObject {
 		InstallJobCenter.shared.appDidBecomeActive()
 	}
 
+	/// Whether a Library row is in use by work that has not finished: queued,
+	/// being signed, waiting in the tray, part of a run that has not settled,
+	/// the source of an install that has not landed, or the app an install
+	/// hand-off is following right now.
+	///
+	/// The rule retireRedundantImports applies, widened to the install side,
+	/// for deletions the user asks for several at a time: a batch delete must
+	/// never pull a package out from under a job that is still running.
+	func isBusyForDeletion(_ app: AppInfoPresentable) -> Bool {
+		if let uuid = app.uuid {
+			if isBusy(uuid) { return true }
+			if BSPendingSign.shared.items.contains(where: { $0.uuid == uuid }) { return true }
+			if _pendingRetirements.values.contains(where: { $0.sourceUUIDs.contains(uuid) }) { return true }
+			if let run = BSBulkSign.shared.run,
+			   run.items.contains(where: { $0.id == uuid && !$0.stage.isSettled }) {
+				return true
+			}
+			if InstallJobCenter.shared.jobs.contains(where: { job in
+				!job.isFinished && (job.appUUID == uuid || job.signedUUID == uuid)
+			}) {
+				return true
+			}
+		}
+		if let identifier = app.identifier, !identifier.isEmpty {
+			if BSInstallWatcher.shared.isWatching(identifier) { return true }
+			// Any open job for this bundle, whichever row it started from: the
+			// deletion retires the bundle's install state, which would end it.
+			if InstallJobCenter.shared.jobs.contains(where: { job in
+				!job.isFinished && job.matches(bundleID: identifier)
+			}) {
+				return true
+			}
+		}
+		return false
+	}
+
 	/// Remove imported records that a signed copy has made redundant.
 	///
 	/// A download that could not be signed — no valid certificate, or the app

@@ -86,6 +86,7 @@ struct SettingsView: View {
 	@ObservedObject private var _pending = BSPendingSign.shared
 	@AppStorage("BatSign.autoDeleteOldVersions") private var _autoDeleteOldVersions: Bool = true
 	@AppStorage("BatSign.biometricLock") private var _biometricLock: Bool = false
+	@AppStorage(BSLockInterval.storageKey) private var _lockInterval: Int = BSLockInterval.default.rawValue
 	@AppStorage("BatSign.defaultTab") private var _defaultTabRaw: String = TabEnum.today.rawValue
 	@AppStorage("BatSign.badgeUpdates") private var _badgeUpdates: Bool = false
 	@StateObject private var autoUpdateManager = AutoUpdateManager.shared
@@ -295,6 +296,20 @@ extension SettingsView {
 		Section {
 			Toggle(isOn: $_biometricLock) {
 				BSRowLabel(glyph: .face, title: "Face ID Lock")
+			}
+			if _biometricLock {
+				// How long BatSign may be away before it asks again. A restart
+				// of the app always asks, whatever this says.
+				Picker(selection: Binding(
+					get: { BSLockInterval(storedValue: _lockInterval).rawValue },
+					set: { _lockInterval = $0 }
+				)) {
+					ForEach(BSLockInterval.allCases) { interval in
+						Text(.localized(interval.title)).tag(interval.rawValue)
+					}
+				} label: {
+					BSRowLabel(glyph: .clock, tint: .indigo, title: "Lock After")
+				}
 			}
 			Toggle(isOn: Binding(
 				get: { autoUpdateManager.notificationsEnabled },
