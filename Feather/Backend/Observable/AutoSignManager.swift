@@ -117,9 +117,13 @@ final class AutoSignManager: ObservableObject {
 	/// The alert stays armed whatever the app's state: an outcome that arrives
 	/// while the app cannot present waits in `pendingOutcomes` and is presented
 	/// the moment it can, so the news is never dropped by this choice.
-	private func announce(title: String, body: String, identifier: String, isFailure: Bool = false) {
+	private func announce(inApp: Bool = true, title: String, body: String, identifier: String, isFailure: Bool = false) {
 		if !canPresentAlert {
 			AutoUpdateManager.shared.notify(title: title, body: body, identifier: identifier)
+		}
+		guard inApp else {
+			Self.handOffLog.notice("install: outcome shown in the install drawer — \(title, privacy: .public)")
+			return
 		}
 		reportInstallOutcome(title: title, message: body, isFailure: isFailure)
 	}
@@ -150,7 +154,13 @@ final class AutoSignManager: ObservableObject {
 		// The app is on the device: the builds it replaces can go now, and not
 		// a moment before.
 		noteInstallFinished(identifier)
+		// The install drawer, when it is up for this app, is the in-app news:
+		// it turns to "Installed" with an Open button, and an alert on top of
+		// it would be the same sentence twice.
+		let coveredByDrawer = InstallJobCenter.shared.isDrawerShowing(bundleID: identifier)
+		InstallJobCenter.shared.complete(bundleID: identifier)
 		announce(
+			inApp: !coveredByDrawer,
 			title: String(localized: "Installed \(name)"),
 			body: .localized("The app is ready on your home screen."),
 			identifier: "signos.installed.\(identifier)"
@@ -158,10 +168,16 @@ final class AutoSignManager: ObservableObject {
 	}
 
 	/// The install failed. The same one place, and the message is the reason.
-	func announceInstallFailed(name: String, identifier: String, message: String) {
+	func announceInstallFailed(name: String, identifier: String, message: String, bundleID: String? = nil) {
 		lastErrorMessage = message
 		ActivityLog.shared.log(.failed, app: name, detail: message)
+		// Same rule as a landing: a drawer showing this job already says why.
+		let coveredByDrawer = bundleID.map { InstallJobCenter.shared.isDrawerShowing(bundleID: $0) } ?? false
+		if let bundleID {
+			InstallJobCenter.shared.fail(bundleID: bundleID, reason: message)
+		}
 		announce(
+			inApp: !coveredByDrawer,
 			title: String(localized: "Couldn't Install \(name)"),
 			body: message,
 			identifier: "signos.failed.\(identifier)",
@@ -625,6 +641,14 @@ final class AutoSignManager: ObservableObject {
 			if let batch = job.batch {
 				BSBulkSign.shared.noteFinished(batch: batch, succeeded: outcome)
 			}
+			// The drawer's job ends with the queue's: a job that was not handed
+			// over and has not said why yet says so now, rather than spinning.
+			if !outcome {
+				InstallJobCenter.shared.closeIfOpen(
+					appUUID: job.appUUID,
+					reason: .localized("The job stopped before the app could be installed.")
+				)
+			}
 			_retireCard(for: job)
 		}
 	}
@@ -694,6 +718,20 @@ final class AutoSignManager: ObservableObject {
 		var options = job.options ?? OptionsManager.shared.options
 		let certificate = job.certificate ?? _certificate(for: app, options: options)
 
+		// The install drawer's record of this job. A retry continues the same
+		// job (and the same log) from the certificate step on.
+		let drawerJob = InstallJobCenter.shared.begin(
+			appUUID: job.appUUID,
+			app: app,
+			name: job.appName ?? app.name ?? "App",
+			bundleID: job.appIdentifier ?? app.identifier,
+			batch: job.batch
+		)
+		if job.retryCount > 0 {
+			drawerJob.reopen(from: .certificate)
+		}
+		drawerJob.start(.certificate)
+
 		// PPQ protection, the way the signing sheet applies it — only for the
 		// automatic options (a clone or a caller with its own options chose the
 		// identity already), and not when an identifier rule will rename the app
@@ -717,6 +755,7 @@ final class AutoSignManager: ObservableObject {
 			// import that could not be signed was indistinguishable from one that was
 			// never imported at all.
 			ActivityLog.shared.log(.failed, app: job.appName ?? app.name ?? "App", detail: reason)
+			drawerJob.fail(reason)
 			// The half that reaches a user who is somewhere else, and the half
 			// that reaches a user looking at BatSign — which is a popup and not a
 			// banner, because this one is news and not an alarm. On its own the
@@ -725,6 +764,7 @@ final class AutoSignManager: ObservableObject {
 			// sign is the job the user most needs told about, and "it downloaded
 			// and then nothing happened" is what its silence is called.
 			announce(
+				inApp: !InstallJobCenter.shared.isDrawerShowing(drawerJob),
 				title: String(localized: "Couldn't Sign \(job.appName ?? app.name ?? "App")"),
 				body: .localized("No certificate is available for automatic signing. Import a certificate in Settings, then sign it again."),
 				identifier: "signos.sign.failed.\(job.appUUID)",
@@ -756,6 +796,23 @@ final class AutoSignManager: ObservableObject {
 		// "Signing" for them is describing a first install of an app the user
 		// already has, in the one place that is supposed to say which job is
 		// running.
+		// The drawer: the certificate is settled, and so is the identity the
+		// app will be signed under.
+		drawerJob.finish(.certificate, detail: InstallJobCenter.certificateDetail(certificate))
+		drawerJob.start(.identifier)
+		let sourceIdentifier = app.identifier ?? ""
+		let plannedIdentifier = options.appIdentifier
+			?? BundleIdentifierRules.replacement(for: sourceIdentifier, rules: options.identifiers)
+			?? sourceIdentifier
+		drawerJob.finish(
+			.identifier,
+			detail: plannedIdentifier.isEmpty
+				? nil
+				: (plannedIdentifier == sourceIdentifier
+					? String.localized("Unchanged · %@", arguments: sourceIdentifier)
+					: "→ \(plannedIdentifier)")
+		)
+
 		let phase: DownloadActivityAttributes.ContentState.Phase
 		let phaseDetail: String
 		switch job.reason {
@@ -829,6 +886,14 @@ final class AutoSignManager: ObservableObject {
 				icon: nil,
 				certificate: certificate,
 				onStage: { stage in
+					// The drawer's steps, on the main actor.
+					Task { @MainActor in
+						switch stage {
+						case .preparing, .modifying: drawerJob.start(.modify)
+						case .sealing: drawerJob.start(.sign)
+						case .finishing: drawerJob.start(.seal)
+						}
+					}
 					// Forced: a stage is a step the user should see the moment
 					// it begins, and it is one push per stage (four in total).
 					LiveStatus.update(
@@ -854,6 +919,16 @@ final class AutoSignManager: ObservableObject {
 			)
 		}
 		if let signingError {
+			if drawerJob.isCancelRequested {
+				// Cancelled while signing, and the signing failed anyway: no retry.
+				LiveStatus.finish(
+					success: false,
+					appName: job.appName ?? app.name ?? "App",
+					detail: .localized("Cancelled"),
+					appID: job.appIdentifier ?? app.identifier
+				)
+				return
+			}
 			lastErrorMessage = signingError.localizedDescription
 			ActivityLog.shared.log(.failed, app: job.appName ?? "App", detail: signingError.localizedDescription)
 
@@ -880,6 +955,9 @@ final class AutoSignManager: ObservableObject {
 					force: true,
 					appID: job.appIdentifier ?? app.identifier
 				)
+				if let kind = drawerJob.currentStep?.kind {
+					drawerJob.setDetail(kind, String.localized("Failed: %@ — trying once more", arguments: signingError.localizedDescription))
+				}
 				enqueue(job: retry)
 				return
 			}
@@ -898,6 +976,7 @@ final class AutoSignManager: ObservableObject {
 				detail: signingError.localizedDescription,
 				appID: job.appIdentifier ?? app.identifier
 			)
+			drawerJob.fail(signingError.localizedDescription)
 			AutoUpdateManager.shared.updateBadgeFromState()
 			return
 		}
@@ -909,6 +988,7 @@ final class AutoSignManager: ObservableObject {
 				detail: .localized("The signed app has no identity to install"),
 				appID: ""
 			)
+			drawerJob.fail(.localized("The signed app has no identity to install"))
 			return
 		}
 
@@ -937,6 +1017,7 @@ final class AutoSignManager: ObservableObject {
 				detail: .localized("Signing did not produce an app to install"),
 				appID: identifier
 			)
+			drawerJob.fail(.localized("Signing did not produce an app to install"))
 			return
 		}
 
@@ -955,6 +1036,26 @@ final class AutoSignManager: ObservableObject {
 		// leaving it frozen on the signing phase for ever.
 		if !signedIdentifier.isEmpty {
 			LiveStatus.addAlias(signedIdentifier, for: identifier)
+		}
+
+		// The drawer follows the signed build from here: its identity, its icon.
+		drawerJob.finish(.seal)
+		drawerJob.adoptDetails(from: newest)
+		drawerJob.addBundleID(signedIdentifier)
+		drawerJob.signedUUID = newest.uuid
+
+		// Cancelled from the drawer while it was signing: signing could not be
+		// stopped halfway, but nothing after it is started. The signed build
+		// stays in the Library.
+		if drawerJob.isCancelRequested {
+			Self.handOffLog.notice("sign: \(signedIdentifier, privacy: .public) was cancelled from the drawer — not installed")
+			LiveStatus.finish(
+				success: false,
+				appName: newest.name ?? job.appName ?? "App",
+				detail: .localized("Cancelled"),
+				appID: signedIdentifier
+			)
+			return
 		}
 
 		switch job.reason {
@@ -976,7 +1077,7 @@ final class AutoSignManager: ObservableObject {
 			sameAppOnly: job.options != nil
 		)
 
-		let handedOff = await _attemptSilentInstall(newest, batch: job.batch)
+		let handedOff = await _attemptSilentInstall(newest, batch: job.batch, drawerJob: drawerJob)
 		if !handedOff, _pendingRetirements[signedIdentifier] != nil {
 			Self.handOffLog.notice(
 				"retire: \(signedIdentifier, privacy: .public) was not handed off — nothing is deleted until it lands"
@@ -1124,13 +1225,15 @@ final class AutoSignManager: ObservableObject {
 	/// nothing to install is the failure a person most wants told apart from a
 	/// landing.
 	@discardableResult
-	private func _attemptSilentInstall(_ app: Signed, batch: Batch? = nil) async -> Bool {
+	private func _attemptSilentInstall(_ app: Signed, batch: Batch? = nil, drawerJob: InstallJob? = nil) async -> Bool {
+		let drawerJob = drawerJob ?? InstallJobCenter.shared.job(bundleID: app.identifier)
 		let method = UserDefaults.standard.integer(forKey: "Feather.installationMethod")
 		guard method == 0 || method == 1 else { return false }
 
 		if UserDefaults.standard.object(forKey: "BatSign.installChargingOnly") as? Bool ?? false {
 			let state = UIDevice.current.batteryState
 			guard state == .charging || state == .full else {
+				drawerJob?.fail(.localized("Connect your device to a charger to finish installing."))
 				AutoUpdateManager.shared.notify(
 					title: String(localized: "\(app.name ?? "App") is waiting for power"),
 					body: .localized("Connect your device to a charger to finish installing."),
@@ -1159,11 +1262,12 @@ final class AutoSignManager: ObservableObject {
 
 		do {
 			if method == 1 {
-				try await _installOverPairingTunnel(app)
+				try await _installOverPairingTunnel(app, drawerJob: drawerJob)
 			} else {
 				do {
-					try await _serverInstall(app)
+					try await _serverInstall(app, drawerJob: drawerJob)
 				} catch {
+					if drawerJob?.isCancelRequested == true { throw error }
 					// The HTTPS server can fail before handing any URL to iOS. In that
 					// safe window, a valid imported pairing file allows a certificate-
 					// independent installation. Without pairing, surface a useful error.
@@ -1174,7 +1278,9 @@ final class AutoSignManager: ObservableObject {
 							userInfo: [NSLocalizedDescriptionKey: String.localized("The OTA server is unavailable and no pairing file is installed. Import a pairing record and connect LocalDevVPN in Settings → Installation → idevice, or install a replacement trusted server certificate.")]
 						)
 					}
-					try await _installOverPairingTunnel(app)
+					drawerJob?.reopen(from: .package)
+					drawerJob?.setDetail(.package, String.localized("Local server unavailable — using the pairing tunnel"))
+					try await _installOverPairingTunnel(app, drawerJob: drawerJob)
 					return true
 				}
 
@@ -1184,11 +1290,19 @@ final class AutoSignManager: ObservableObject {
 			}
 			return true
 		} catch {
+			if drawerJob?.isCancelRequested == true {
+				// Stopped from the drawer: not a failure to announce.
+				BSInstallWatcher.shared.cancel(app.identifier)
+				LiveStatus.finish(success: false, appName: app.name ?? "App", detail: .localized("Cancelled"), appID: app.identifier)
+				return false
+			}
 			announceInstallFailed(
 				name: app.name ?? "App",
 				identifier: app.uuid ?? UUID().uuidString,
-				message: error.localizedDescription
+				message: error.localizedDescription,
+				bundleID: app.identifier
 			)
+			drawerJob?.fail(error.localizedDescription)
 			BSInstallWatcher.shared.cancel(app.identifier)
 			LiveStatus.finish(success: false, appName: app.name ?? "App", detail: error.localizedDescription, appID: app.identifier)
 			return false
@@ -1197,14 +1311,21 @@ final class AutoSignManager: ObservableObject {
 
 	/// Install through the paired-device tunnel without any dependence on the
 	/// OTA server's HTTPS identity or external manifest host.
-	private func _installOverPairingTunnel(_ app: Signed) async throws {
+	private func _installOverPairingTunnel(_ app: Signed, drawerJob: InstallJob? = nil) async throws {
 		let viewModel = InstallerStatusViewModel(isIdevice: true)
 		let handler = ArchiveHandler(app: app, viewModel: viewModel)
 		defer { handler.clean() }
+		drawerJob?.observe(viewModel)
+		drawerJob?.start(.package)
 		try await handler.move()
 		let packageURL = try await handler.archive()
+		if drawerJob?.isCancelRequested == true { throw CancellationError() }
+		drawerJob?.finish(.package)
+		drawerJob?.start(.handOff, detail: .localized("Installing over the pairing tunnel"))
 		try await InstallationProxy(viewModel: viewModel).install(at: packageURL, suspend: false)
 		ActivityLog.shared.log(.installed, app: app.name ?? "App")
+		// Synchronous: the app is on the device now.
+		drawerJob?.complete()
 		let landingIdentifier = app.identifier ?? app.uuid ?? UUID().uuidString
 		let landingBuild = _builtIdentity(of: app)?.described
 		if !BSInstallLedger.hasBeenReported(landingIdentifier, build: landingBuild) {
@@ -1252,7 +1373,8 @@ final class AutoSignManager: ObservableObject {
 
 
 
-	private func _serverInstall(_ app: Signed) async throws {
+	private func _serverInstall(_ app: Signed, drawerJob: InstallJob? = nil) async throws {
+		let drawerJob = drawerJob ?? InstallJobCenter.shared.job(bundleID: app.identifier)
 		let viewModel = InstallerStatusViewModel(isIdevice: false)
 		let installer = ServerInstaller(app: app, viewModel: viewModel)
 		guard installer.isAvailable else {
@@ -1264,8 +1386,18 @@ final class AutoSignManager: ObservableObject {
 		}
 
 		let handler = ArchiveHandler(app: app, viewModel: viewModel)
+		drawerJob?.observe(viewModel)
+		drawerJob?.start(.package)
 		try await handler.move()
 		let packageUrl = try await handler.archive()
+		// Cancelled from the drawer while packaging: the link is never opened,
+		// and nothing is retained.
+		if drawerJob?.isCancelRequested == true {
+			handler.clean()
+			installer.stop()
+			throw CancellationError()
+		}
+		drawerJob?.finish(.package)
 		installer.packageUrl = packageUrl
 		let key = Self._installerKey(for: app)
 		Self._retainInstaller(installer, handler: handler, for: key)
@@ -1296,12 +1428,20 @@ final class AutoSignManager: ObservableObject {
 		// (`offerPendingHandOffIfNeeded`, from `handleForeground`).
 		var accepted = false
 		if isForeground {
+			drawerJob?.start(.handOff, detail: .localized("Install server ready"))
 			let opened = await UIApplication.shared.open(url)
 			accepted = opened && isForeground
+			drawerJob?.setDetail(
+				.handOff,
+				accepted
+					? String.localized("Handed to iOS — confirm the install")
+					: String.localized("iOS has not taken the install request yet")
+			)
 			Self.handOffLog.notice(
 				"install: hand-off asked for \(name, privacy: .public) (foreground), taken by the system: \(accepted, privacy: .public)"
 			)
 		} else {
+			drawerJob?.start(.handOff, detail: .localized("Waiting for you to come back to BatSign"))
 			Self.handOffLog.notice(
 				"install: hand-off for \(name, privacy: .public) held (background) — not asked; it will be asked for when BatSign is back in the foreground"
 			)
@@ -1406,8 +1546,10 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 
+		let drawerJob = _drawerWillAsk(pending.identifier, force: true)
 		let opened = await UIApplication.shared.open(pending.url)
 		let accepted = opened && UIApplication.shared.applicationState == .active
+		_drawerDidAsk(drawerJob, accepted: accepted)
 		if _pendingHandOff?.url == pending.url {
 			_pendingHandOff?.accepted = accepted
 		}
@@ -1511,6 +1653,9 @@ final class AutoSignManager: ObservableObject {
 		// And the install prompt that could not be asked for while the user was
 		// elsewhere is asked for now.
 		offerPendingHandOffIfNeeded()
+		// The install drawer for a job that ran while the user was away (or that
+		// was waiting for an alert or the lock to go) goes up now.
+		InstallJobCenter.shared.appDidBecomeActive()
 	}
 
 	/// Remove imported records that a signed copy has made redundant.
@@ -1584,6 +1729,8 @@ final class AutoSignManager: ObservableObject {
 	/// nothing when they were never lost.
 	func handleBackground() {
 		BSJobKeepAlive.shared.reaffirm()
+		// Out of the way of the biometric lock screen, when it is on.
+		InstallDrawerPresenter.shared.dismissForBackground()
 	}
 
 	/// Offer a refused install hand-off again.
@@ -1641,8 +1788,10 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 
+		let drawerJob = _drawerWillAsk(pending.identifier, force: false)
 		let opened = await UIApplication.shared.open(pending.url)
 		let accepted = opened && UIApplication.shared.applicationState == .active
+		_drawerDidAsk(drawerJob, accepted: accepted)
 
 		// The answer belongs to the hand-off that was asked about, and only if that
 		// is still the one being held: the system can take a moment, and the job can
@@ -1817,6 +1966,94 @@ final class AutoSignManager: ObservableObject {
 		}
 	}
 
+	// MARK: - The install drawer
+
+	/// The drawer's half of asking the system for the install (again): the
+	/// step is shown as running and the drawer is brought up for it.
+	private func _drawerWillAsk(_ identifier: String, force: Bool) -> InstallJob? {
+		guard let job = InstallJobCenter.shared.job(bundleID: identifier), !job.isFinished else { return nil }
+		job.start(.handOff)
+		InstallJobCenter.shared.show(job, force: force)
+		return job
+	}
+
+	private func _drawerDidAsk(_ job: InstallJob?, accepted: Bool) {
+		job?.setDetail(
+			.handOff,
+			accepted
+				? String.localized("Handed to iOS — confirm the install")
+				: String.localized("iOS has not taken the install request yet")
+		)
+	}
+
+	/// Cancel, from the drawer.
+	///
+	/// A job still waiting in the queue is dropped. A job being signed
+	/// finishes signing (it cannot be stopped halfway) and is not installed. A
+	/// job that is packaged or handed over has its server stopped and its
+	/// watch ended; if iOS already accepted the install, that install is
+	/// iOS's and goes on.
+	func cancelDrawerJob(_ drawerJob: InstallJob) {
+		guard !drawerJob.isFinished else { return }
+		drawerJob.requestCancel()
+		if let appUUID = drawerJob.appUUID {
+			let dropped = queue.filter { $0.appUUID == appUUID }
+			queue.removeAll { $0.appUUID == appUUID }
+			for job in dropped {
+				if let batch = job.batch {
+					BSBulkSign.shared.noteFinished(batch: batch, succeeded: false)
+				}
+				_retireCard(for: job)
+			}
+		}
+		if let identifier = drawerJob.bundleID,
+		   drawerJob.hasFinished(.package) || drawerJob.isRunning(.handOff) || drawerJob.isRunning(.install) {
+			if _pendingHandOff?.identifier == identifier { _pendingHandOff = nil }
+			BSInstallWatcher.shared.cancel(identifier)
+			Self._releaseInstaller(for: identifier, reason: "cancelled from the drawer")
+			LiveStatus.finish(
+				success: false,
+				appName: drawerJob.appName,
+				detail: .localized("Cancelled"),
+				appID: identifier
+			)
+		}
+		Self.handOffLog.notice("install: \(drawerJob.appName, privacy: .public) cancelled from the drawer")
+		drawerJob.fail(.localized("Cancelled"))
+	}
+
+	/// Retry, from the drawer. A build that was signed is installed again; a
+	/// job that failed before that is signed again.
+	func retryDrawerJob(_ drawerJob: InstallJob) {
+		guard drawerJob.isFinished, !drawerJob.isCompleted else { return }
+		if let signedUUID = drawerJob.signedUUID, let signed = _signedApp(uuid: signedUUID) {
+			drawerJob.reopen(from: .package)
+			InstallJobCenter.shared.show(drawerJob, force: true)
+			Task { @MainActor in
+				BSJobKeepAlive.shared.begin(BSJobKeepAlive.Reason.job)
+				defer { BSJobKeepAlive.shared.end(BSJobKeepAlive.Reason.job) }
+				let handedOff = await self._attemptSilentInstall(signed, drawerJob: drawerJob)
+				if !handedOff {
+					drawerJob.fail(.localized("The job stopped before the app could be installed."))
+				}
+			}
+			return
+		}
+		guard let appUUID = drawerJob.appUUID, let app = _resolveApp(uuid: appUUID) else {
+			InstallDrawerPresenter.shared.dismiss(byUser: true)
+			reportInstallOutcome(
+				title: drawerJob.appName,
+				message: .localized("The app to sign is no longer in the Library"),
+				isFailure: true
+			)
+			return
+		}
+		// A new job: the queue's own path, with its own drawer record.
+		if !enqueue(app: app, reason: .autoSign, force: true) {
+			Self.handOffLog.notice("install: retry from the drawer refused — \(drawerJob.appName, privacy: .public) is already being worked on")
+		}
+	}
+
 	/// Fires the pending install when the user opens BatSign from the
 	/// "tap to install" notification.
 	private func _handleInstallRequest(uuid: String) async {
@@ -1836,8 +2073,10 @@ final class AutoSignManager: ObservableObject {
 			}
 			_foregroundOfferTask?.cancel()
 			_foregroundOfferTask = nil
+			let drawerJob = _drawerWillAsk(pending.identifier, force: true)
 			let opened = await UIApplication.shared.open(pending.url)
 			let accepted = opened && UIApplication.shared.applicationState == .active
+			_drawerDidAsk(drawerJob, accepted: accepted)
 			if _pendingHandOff?.url == pending.url {
 				_pendingHandOff?.accepted = accepted
 			}
@@ -1860,8 +2099,10 @@ final class AutoSignManager: ObservableObject {
 		request.predicate = NSPredicate(format: "uuid == %@", uuid)
 		guard let app = (try? Storage.shared.context.fetch(request))?.first else { return }
 
+		// The job that built this is gone; the drawer follows the rebuild.
+		let drawerJob = InstallJobCenter.shared.adopt(signed: app)
 		do {
-			try await _serverInstall(app)
+			try await _serverInstall(app, drawerJob: drawerJob)
 			// The system is fetching the package now, with the user on the Home
 			// Screen. Following it is what ends the live card when — and only
 			// when — the app actually lands.
@@ -1874,6 +2115,7 @@ final class AutoSignManager: ObservableObject {
 			}
 		} catch {
 			lastErrorMessage = error.localizedDescription
+			drawerJob.fail(error.localizedDescription)
 			BSInstallWatcher.shared.cancel(app.identifier)
 			LiveStatus.finish(
 				success: false,

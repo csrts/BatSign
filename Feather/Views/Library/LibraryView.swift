@@ -194,9 +194,9 @@ struct LibraryView: View {
 				LibraryInfoView(app: app.base)
 			}
 			.sheet(item: $_selectedInstallAppPresenting) { app in
+				// The drawer sizes itself (InstallDrawerSheetStyle): 262pt at rest,
+				// taller only while it is held open to read the log.
 				InstallPreviewView(app: app.base, isSharing: app.archive)
-					.presentationDetents([.height(200)])
-					.presentationDragIndicator(.visible)
 			}
 			.sheet(item: $_selectedSigningAppPresenting, onDismiss: _presentSignedInstallIfRequested) { app in
 				SigningView(app: app.base)

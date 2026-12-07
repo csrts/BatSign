@@ -695,6 +695,7 @@ final class BSInstallWatcher {
 		BSInstallLedger.forgetReported(identifier)
 		AutoUpdateManager.shared.removeInstallNotifications(for: identifier)
 		LiveStatus.end(appID: identifier)
+		InstallJobCenter.shared.fail(bundleID: identifier, reason: .localized("The app was removed from the Library."))
 		// Only the watch this removal actually ended is released. Deleting some
 		// other app used to post a blanket release, and the manager stopped every
 		// install server with it — including the one a still-pending install of a
@@ -764,6 +765,8 @@ final class BSInstallWatcher {
 				detail: "",
 				appID: identifier
 			)
+			// The drawer says the same: the install ran to its end.
+			InstallJobCenter.shared.complete(bundleID: identifier)
 			// The question stays open: a landing the registry names later is
 			// still news, and the settle path is where it will be told.
 			BSInstallLedger.hold(identifier)
@@ -847,6 +850,11 @@ final class BSInstallWatcher {
 			}
 
 			LiveStatus.end(appID: watch.identifier)
+			// The drawer cannot claim an outcome either; it says where to look.
+			InstallJobCenter.shared.fail(
+				bundleID: watch.identifier,
+				reason: .localized("BatSign stopped waiting for the install. Check your Home Screen.")
+			)
 			// The clock ran out and the question was never answered. The card goes,
 			// but the record stays on the books as an open question: an install this
 			// slow can still land after the last poll, and the difference between
@@ -1387,6 +1395,7 @@ final class BSInstallWatcher {
 		let name = watch.name.isEmpty ? "App" : watch.name
 
 		if case let .installing(fraction) = verdict {
+			InstallJobCenter.shared.noteInstallProgress(bundleID: identifier, fraction: fraction)
 			// Still genuinely installing: paint the system's own number. This poll
 			// is the one place the true fraction exists — without it the card kept
 			// the 0% it started with for the whole install, and a user who switched
@@ -1409,6 +1418,7 @@ final class BSInstallWatcher {
 			}
 			return (nil, true)
 		} else if current?.sawInFlight == true {
+			InstallJobCenter.shared.noteInstallProgress(bundleID: identifier, fraction: 1)
 			// An install that was under way and is no longer reporting itself, for
 			// a bundle the registry has not named yet. On the device this is how
 			// an install *ends*: the system removes the progress object the
