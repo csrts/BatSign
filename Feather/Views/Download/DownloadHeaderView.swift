@@ -103,14 +103,29 @@ struct DownloadHeaderView: View {
 	private func _stack(_ first: Download, remaining: Int) -> some View {
 		let peeks = min(max(remaining, 0), 2)
 
-		DownloadBannerRow(
-			download: first,
-			onCancel: { downloadManager.cancelDownload(first) },
-			onResume: { downloadManager.resume(first) }
-		)
+		VStack(spacing: 6) {
+			DownloadBannerRow(
+				download: first,
+				onCancel: { downloadManager.cancelDownload(first) },
+				onResume: { downloadManager.resume(first) }
+			)
+			// "N more" lives on the card itself, on a small row under the bar,
+			// so it can never sit on top of the page behind the banner.
+			if remaining > 0 {
+				HStack(spacing: 3) {
+					Spacer(minLength: 0)
+					Text(String.localized("%lld more", arguments: remaining))
+						.font(.caption.weight(.semibold))
+					Image(systemName: "chevron.down")
+						.font(.system(size: 9, weight: .bold))
+				}
+				.foregroundStyle(.secondary)
+				.transition(.opacity)
+			}
+		}
 		.padding(12)
 		.frame(maxWidth: .infinity)
-		.bsGlass(cornerRadius: 24)
+		.modifier(_BannerSurface(cornerRadius: 24))
 		.modifier(_BannerShadow())
 		// The cards behind: a 14 pt glass edge per extra transfer, each 12 pt
 		// narrower per side. Drawn back to front, behind the card.
@@ -119,17 +134,6 @@ struct DownloadHeaderView: View {
 				ForEach((0..<peeks).reversed(), id: \.self) { index in
 					_StackEdge(depth: index)
 				}
-			}
-		}
-		.overlay(alignment: .bottomTrailing) {
-			if remaining > 0 {
-				Text(String.localized("%lld more", arguments: remaining))
-					.font(.caption.weight(.semibold))
-					.foregroundStyle(.secondary)
-					.padding(.trailing, 10)
-					// Below the stacked edges, at the right.
-					.offset(y: CGFloat(peeks) * 14 + 18)
-					.transition(.opacity)
 			}
 		}
 		.contentShape(Rectangle())
@@ -172,7 +176,7 @@ struct DownloadHeaderView: View {
 		}
 		.padding(12)
 		.frame(maxWidth: .infinity)
-		.bsGlass(cornerRadius: 24)
+		.modifier(_BannerSurface(cornerRadius: 24))
 		.modifier(_BannerShadow())
 		.contentShape(Rectangle())
 		.onTapGesture {
@@ -224,16 +228,46 @@ private struct _RemoveMenu: ViewModifier {
 	}
 }
 
-/// black 14 %, y 8, blur 28 — only below iOS 26, where the system glass does
-/// not bring its own.
+/// black 14 %, y 8, blur 28. Always on: the banner's surface is near-opaque
+/// rather than the system glass, so nothing else lifts it off the page.
 private struct _BannerShadow: ViewModifier {
-	@ViewBuilder
 	func body(content: Content) -> some View {
-		if #available(iOS 26.0, *) {
-			content
-		} else {
-			content.shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 8)
-		}
+		content.shadow(color: .black.opacity(0.14), radius: 14, x: 0, y: 8)
+	}
+}
+
+/// The banner's surface: a thick material under a 94 % system-background
+/// fill, with a hairline. The banner floats over the page title and the
+/// toolbar, and the system glass let them read straight through it; this
+/// leaves only a faint hint of what is behind, so the card's own text is
+/// always the legible thing.
+private struct _BannerSurface<S: InsettableShape>: ViewModifier {
+	let shape: S
+	/// Extra darkening for the stacked edges, so each one reads as a card
+	/// further back without becoming see-through.
+	var recede: Double = 0
+
+	func body(content: Content) -> some View {
+		content
+			.background {
+				shape
+					.fill(Color(uiColor: .systemBackground).opacity(0.94))
+					.overlay {
+						if recede > 0 {
+							shape.fill(Color.primary.opacity(recede))
+						}
+					}
+					.background(.thickMaterial, in: shape)
+			}
+			.overlay {
+				shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+			}
+	}
+}
+
+extension _BannerSurface where S == RoundedRectangle {
+	init(cornerRadius: CGFloat, recede: Double = 0) {
+		self.init(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), recede: recede)
 	}
 }
 
@@ -248,13 +282,12 @@ private struct _StackEdge: View {
 		// (or the edge in front); the mask keeps only the bottom strip.
 		Color.clear
 			.frame(height: 36)
-			.bsGlass(cornerRadius: 18)
+			.modifier(_BannerSurface(cornerRadius: 18, recede: depth == 0 ? 0.03 : 0.06))
 			.mask(alignment: .bottom) {
 				Rectangle().frame(height: visible + (depth > 0 ? 8 : 0))
 			}
 			.padding(.horizontal, 12 * CGFloat(depth + 1))
 			.offset(y: visible * CGFloat(depth + 1))
-			.opacity(depth == 0 ? 0.85 : 0.6)
 			.allowsHitTesting(false)
 			.accessibilityHidden(true)
 	}
@@ -267,6 +300,13 @@ struct DownloadBannerRow: View {
 	@ObservedObject var download: Download
 	var onCancel: () -> Void
 	var onResume: () -> Void
+
+	/// The status line as last drawn, and when; see `_refreshSubtitle`.
+	@State private var _subtitleShown: String?
+	@State private var _subtitleStamp: Date = .distantPast
+	@State private var _subtitlePending: Task<Void, Never>?
+	/// At most two status-line updates a second while downloading.
+	private static let subtitleInterval: TimeInterval = 0.5
 
 	private enum Phase: Equatable {
 		case downloading
@@ -325,10 +365,14 @@ struct DownloadBannerRow: View {
 						.font(.subheadline.weight(.semibold))
 						.lineLimit(1)
 						.truncationMode(.middle)
-					Text(_subtitle)
+					// No content transition: the size / speed / ETA line changes
+					// in place, at most twice a second (see `_refreshSubtitle`).
+					Text(_subtitleShown ?? _subtitle)
 						.font(.caption.monospacedDigit())
 						.foregroundStyle(_subtitleColor)
 						.lineLimit(1)
+						.contentTransition(.identity)
+						.transaction { $0.animation = nil }
 				}
 				.frame(maxWidth: .infinity, alignment: .leading)
 
@@ -346,8 +390,43 @@ struct DownloadBannerRow: View {
 				DownloadBannerProgressBar(fraction: _fraction, tint: BS.accent, sweeps: true)
 			}
 		}
-		.animation(.linear(duration: 0.2), value: _fraction)
+		// Only the phase changes (the "done" badge) animate the row; the bar
+		// and the percentage animate themselves, and the text does not.
+		.animation(.spring(response: 0.4, dampingFraction: 0.85), value: _phase)
 		.accessibilityElement(children: .combine)
+		.onAppear {
+			_subtitleShown = _subtitle
+			_subtitleStamp = Date()
+		}
+		.onChange(of: _subtitle) { value in
+			_refreshSubtitle(value)
+		}
+		.onDisappear {
+			_subtitlePending?.cancel()
+			_subtitlePending = nil
+		}
+	}
+
+	/// The status line, throttled while bytes are moving: every progress tick
+	/// changes it, and redrawing it that often makes the numbers flicker. Any
+	/// other phase change is shown at once; a throttled update is never lost,
+	/// only delayed to the next half second.
+	private func _refreshSubtitle(_ value: String) {
+		_subtitlePending?.cancel()
+		_subtitlePending = nil
+		let elapsed = Date().timeIntervalSince(_subtitleStamp)
+		guard _phase == .downloading, elapsed < Self.subtitleInterval else {
+			_subtitleShown = value
+			_subtitleStamp = Date()
+			return
+		}
+		let wait = Self.subtitleInterval - elapsed
+		_subtitlePending = Task { @MainActor in
+			try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+			guard !Task.isCancelled else { return }
+			_subtitleShown = _subtitle
+			_subtitleStamp = Date()
+		}
 	}
 
 	// MARK: Text
@@ -432,7 +511,7 @@ struct DownloadBannerRow: View {
 						.font(.subheadline.weight(.semibold).monospacedDigit())
 						.foregroundStyle(BS.accent)
 						.contentTransition(.numericText())
-						.animation(.linear(duration: 0.2), value: _percent)
+						.animation(.easeOut(duration: 0.18), value: _percent)
 				}
 				_cancelButton
 			}
@@ -488,7 +567,7 @@ struct DownloadBannerPill: View {
 		.padding(.leading, 6)
 		.padding(.trailing, 12)
 		.frame(height: 32)
-		.bsGlassCapsule()
+		.modifier(_BannerSurface(shape: Capsule()))
 		.modifier(_BannerShadow())
 		.contentShape(Capsule())
 		.accessibilityElement(children: .combine)
